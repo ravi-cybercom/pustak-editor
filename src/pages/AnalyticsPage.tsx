@@ -1,18 +1,14 @@
-import { useEffect, useState } from 'react';
-import { GLOSSARY_TYPES, loadAnalytics, type Analytics, type Role } from '../api';
-import { errorText } from '../ui';
+import { GLOSSARY_TYPES, type Role } from '../api';
+import { useCached } from '../cache';
+import { keys, loaders } from '../loaders';
 
 const fmt = (n: number) => n.toLocaleString();
 
 /** Everything the cloud can tell: books, chapters, words, tags, dictionary, people and suggestions. */
 export function AnalyticsPage({ role }: { role: Role }) {
-  const [data, setData] = useState<Analytics | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    loadAnalytics(role === 'admin')
-      .then(setData)
-      .catch((e) => setError(errorText(e)));
-  }, [role]);
+  const cached = useCached(keys.analytics(role === 'admin'), loaders.analytics(role === 'admin'));
+  const data = cached.data ?? null;
+  const error = cached.error && !data ? cached.error : '';
   if (error) return <p className="error">{error}</p>;
   if (!data)
     return (

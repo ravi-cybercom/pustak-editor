@@ -1,35 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
-import { cachedShelf, canEdit, chapterCounts, listBooks, newId, rememberShelf, restoreBook, type Book, type Role } from '../api';
+import { useMemo, useState } from 'react';
+import { canEdit, listBooks, newId, restoreBook, type Book, type Role } from '../api';
+import { invalidate, useCached } from '../cache';
+import { keys, loadShelf, preload, type Shelf } from '../loaders';
 import { go } from '../router';
 import { Cover, errorText, toast } from '../ui';
 
 export function Books({ role, bin }: { role: Role; bin: boolean }) {
-  const cache = bin ? null : cachedShelf();
-  const [books, setBooks] = useState<Book[] | null>(cache?.books ?? null);
-  const [counts, setCounts] = useState<Map<string, number>>(cache?.counts ?? new Map());
+  const shelf = useCached<Shelf>(bin ? null : keys.shelf, loadShelf);
+  const binList = useCached<Book[]>(bin ? keys.bin : null, () => listBooks(true));
+  const books = bin ? binList.data ?? null : shelf.data?.books ?? null;
+  const counts = useMemo(() => new Map(shelf.data?.counts ?? []), [shelf.data]);
+  const error = bin ? binList.error : shelf.error;
   const [q, setQ] = useState('');
-  const [error, setError] = useState('');
-  const [reload, setReload] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    if (bin) setBooks(null);
-    // the books show as soon as they arrive; chapter counts fill in right after
-    listBooks(bin)
-      .then(async (b) => {
-        if (!alive) return;
-        setBooks(b);
-        if (bin) return;
-        const c = await chapterCounts(b.map((x) => x.id));
-        if (!alive) return;
-        setCounts(c);
-        rememberShelf(b, c);
-      })
-      .catch((e) => alive && setError(errorText(e)));
-    return () => {
-      alive = false;
-    };
-  }, [bin, reload]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -41,7 +23,8 @@ export function Books({ role, bin }: { role: Role; bin: boolean }) {
     try {
       const r = await restoreBook(b.id);
       toast(r === 'restored' ? `${b.title} is back` : `${b.title} was not in the recycle bin`);
-      setReload((n) => n + 1);
+      invalidate(keys.shelf);
+      binList.refresh();
     } catch (e) {
       toast(errorText(e), 'error');
     }
@@ -88,13 +71,13 @@ export function Books({ role, bin }: { role: Role; bin: boolean }) {
               </div>
             </div>
           ) : (
-            <a key={b.id} className="book-tile link" href={`#/book/${b.id}`}>
+            <a key={b.id} className="book-tile link" href={`#/book/${b.id}`} onMouseEnter={() => preload.book(b.id)} onFocus={() => preload.book(b.id)} onTouchStart={() => preload.book(b.id)}>
               <Cover title={b.title_gu || b.title} uri={b.cover_uri} color={b.cover_color} />
               <div className="tile-text">
                 <strong>{b.title_gu || b.title}</strong>
                 {b.title_gu && b.title !== b.title_gu ? <span className="muted small">{b.title}</span> : null}
                 <span className="muted small">
-                  {counts.has(b.id) ? `${counts.get(b.id)} chapters` : 'Counting chapters…'}
+                  {counts.get(b.id) ?? 0} chapters
                   {b.series ? ` · ${b.series}` : ''}
                 </span>
                 {!b.published ? <span className="badge">Hidden from readers</span> : null}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { applySuggestion, ConflictError, deleteSuggestion, listSuggestions, reviewSuggestion, type Suggestion } from '../api';
+import { applySuggestion, ConflictError, deleteSuggestion, reviewSuggestion, type Suggestion } from '../api';
+import { invalidate, useCached } from '../cache';
+import { keys, loaders } from '../loaders';
 import { confirmDialog, errorText, toast } from '../ui';
 
 type Filter = Suggestion['status'] | 'all';
@@ -7,22 +9,20 @@ type Filter = Suggestion['status'] | 'all';
 /** Corrections readers sent with "Suggest an edit". */
 export function SuggestionsPage({ onCount }: { onCount: (n: number) => void }) {
   const [filter, setFilter] = useState<Filter>('pending');
-  const [list, setList] = useState<Suggestion[] | null>(null);
-  const [error, setError] = useState('');
+  const cached = useCached(keys.suggestions(filter), loaders.suggestions(filter));
+  const list = cached.data ?? null;
+  const error = cached.error && !list ? cached.error : '';
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const load = (f = filter) =>
-    listSuggestions(f)
-      .then((l) => {
-        setList(l);
-        if (f === 'pending') onCount(l.length);
-      })
-      .catch((e) => setError(errorText(e)));
   useEffect(() => {
-    setList(null);
-    load(filter);
+    if (filter === 'pending' && list) onCount(list.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter]);
+  }, [filter, list]);
+  // a decision changes what every filter shows
+  const load = () => {
+    invalidate('suggestions:', 'analytics:');
+    return cached.refresh();
+  };
 
   const decide = async (s: Suggestion, status: Suggestion['status'], apply = false) => {
     setBusy(s.id);
@@ -33,6 +33,7 @@ export function SuggestionsPage({ onCount }: { onCount: (n: number) => void }) {
         if (r === 'not-found') throw new Error('The original text is no longer in the chapter, so nothing was changed. Edit the chapter by hand.');
         if (r === 'no-chapter') throw new Error('That chapter no longer exists.');
         msg = 'Correction put into the chapter';
+        invalidate(keys.chapter(s.chapter_id), keys.book(s.book_id));
       }
       await reviewSuggestion(s.id, status, notes[s.id] ?? '');
       toast(msg);

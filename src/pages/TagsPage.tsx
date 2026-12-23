@@ -1,23 +1,23 @@
-import { useEffect, useState } from 'react';
-import { canEdit, deleteCategory, deleteTag, listTagData, saveCategory, saveTag, type Role, type Tag, type TagCategory } from '../api';
+import { useMemo, useState } from 'react';
+import { invalidate, useCached } from '../cache';
+import { keys, loadTagUsage } from '../loaders';
+import { canEdit, deleteCategory, deleteTag, saveCategory, saveTag, type Role, type Tag, type TagCategory } from '../api';
 import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, promptDialog, toast } from '../ui';
 
 /** Tags for chapters, in categories. Search can filter by them. */
 export function TagsPage({ role }: { role: Role }) {
   const editable = canEdit(role);
-  const [data, setData] = useState<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> } | null>(null);
-  const [error, setError] = useState('');
+  const cached = useCached(keys.tagUsage, loadTagUsage);
+  const data = useMemo(() => (cached.data ? { ...cached.data, usage: new Map(cached.data.usage) } : null), [cached.data]);
+  const error = cached.error && !data ? cached.error : '';
   const [adding, setAdding] = useState<Record<string, string>>({});
   const [q, setQ] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const load = () =>
-    listTagData()
-      .then(setData)
-      .catch((e) => setError(errorText(e)));
-  useEffect(() => {
-    load();
-  }, []);
+  const load = () => {
+    invalidate(keys.tags, 'analytics:');
+    return cached.refresh();
+  };
 
   const run = async (fn: () => Promise<void>, done: string) => {
     try {

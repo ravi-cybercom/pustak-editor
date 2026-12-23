@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { deleteUserAccount, listAccounts, listUserRoles, removeUserRole, saveUserRole, type Account, type RoleRow, type UserRole } from '../api';
+import { useState } from 'react';
+import { deleteUserAccount, removeUserRole, saveUserRole, type UserRole } from '../api';
+import { invalidate, useCached } from '../cache';
+import { keys, loaders } from '../loaders';
 import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui';
 
 const ROLES: { value: UserRole; label: string; hint: string }[] = [
@@ -12,21 +14,19 @@ const day = (s: string | null) => (s ? new Date(s).toLocaleDateString() : '');
 
 /** Who can use the app and what they may do, the same list as Admin, Users in the app. */
 export function UsersPage({ me }: { me: string }) {
-  const [roles, setRoles] = useState<RoleRow[] | null>(null);
-  const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [error, setError] = useState('');
+  const rolesC = useCached(keys.roles, loaders.roles);
+  const accountsC = useCached(keys.accounts, loaders.accounts);
+  const roles = rolesC.data ?? null;
+  const accounts = accountsC.data ?? (accountsC.error ? [] : null);
+  const error = rolesC.error && !roles ? rolesC.error : '';
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState('');
   const load = () => {
-    listUserRoles()
-      .then(setRoles)
-      .catch((e) => setError(errorText(e)));
-    listAccounts()
-      .then(setAccounts)
-      .catch(() => setAccounts([]));
+    invalidate('analytics:');
+    rolesC.refresh();
+    accountsC.refresh();
   };
-  useEffect(load, []);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);

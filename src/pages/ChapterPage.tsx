@@ -4,11 +4,6 @@ import {
   chapterTagIds,
   ConflictError,
   deleteChapter,
-  getBook,
-  getChapter,
-  listChapters,
-  listGlossary,
-  listTagData,
   saveChapter,
   setChapterTags,
   uploadChapterImage,
@@ -23,6 +18,8 @@ import { Preview } from '../Preview';
 import { TagPicker } from '../TagPicker';
 import { buildGlossaryIndex, modeOfAliases, realAliases, type GlossaryIndex } from '../glossaryMatch';
 import { go, setLeaveGuard } from '../router';
+import { invalidate, setCached, useCached } from '../cache';
+import { keys, loadChapterPage, loadTags, loaders } from '../loaders';
 import { confirmDialog, errorText, Field, toast } from '../ui';
 
 const HELP = [
@@ -51,23 +48,26 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   const [tagData, setTagData] = useState<{ categories: TagCategory[]; tags: Tag[] } | null>(null);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [savedTags, setSavedTags] = useState('');
+  // dictionary entries for the preview, and the tag list: both shared with their own pages
+  const glossaryList = useCached(keys.glossary, loaders.glossary);
   useEffect(() => {
-    listGlossary()
-      .then((l) => {
-        setGlossary(new Map(l.map((g) => [g.id, { term: g.term, body: g.body }])));
-        setGIndex(
-          buildGlossaryIndex(
-            l.map((g) => {
-              const a = parseAliases(g.aliases);
-              return { id: g.id, forms: [g.term, ...realAliases(a)], mode: modeOfAliases(a) };
-            }),
-          ),
-        );
-      })
-      .catch(() => setGlossary(new Map()));
-    listTagData(false)
-      .then(setTagData)
-      .catch(() => {});
+    const l = glossaryList.data;
+    if (!l) return;
+    setGlossary(new Map(l.map((g) => [g.id, { term: g.term, body: g.body }])));
+    setGIndex(
+      buildGlossaryIndex(
+        l.map((g) => {
+          const a = parseAliases(g.aliases);
+          return { id: g.id, forms: [g.term, ...realAliases(a)], mode: modeOfAliases(a) };
+        }),
+      ),
+    );
+  }, [glossaryList.data]);
+  const tagList = useCached(keys.tags, loadTags);
+  useEffect(() => {
+    if (tagList.data) setTagData(tagList.data);
+  }, [tagList.data]);
+  useEffect(() => {
     chapterTagIds(chapterId)
       .then((ids) => {
         setTagIds(ids);
@@ -76,28 +76,30 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
       .catch(() => {});
   }, [chapterId]);
 
+  // the chapter opens with what it had (or what pointing at it loaded), then refreshes
+  const page = useCached(keys.chapter(chapterId), () => loadChapterPage(bookId, chapterId));
+  const editingRef = useRef(false);
   useEffect(() => {
-    let alive = true;
-    Promise.all([getChapter(chapterId), getBook(bookId), listChapters(bookId)])
-      .then(([c, b, all]) => {
-        if (!alive) return;
-        setBookTitle(b?.title_gu || b?.title || 'Book');
-        const f: ChapterInput = c
-          ? { id: c.id, book_id: c.book_id, number: c.number, label: c.label, section: c.section, title: c.title, title_gu: c.title_gu, body: c.body }
-          : { id: chapterId, book_id: bookId, number: (all.at(-1)?.number ?? 0) + 1, label: '', section: all.at(-1)?.section ?? '', title: '', title_gu: '', body: '' };
-        setIsNew(!c);
-        openedAt.current = c?.updated_at ?? null;
-        setForm(f);
-        setSaved(JSON.stringify(f));
-      })
-      .catch((e) => alive && setError(errorText(e)));
-    return () => {
-      alive = false;
-    };
-  }, [bookId, chapterId]);
+    if (page.error && !page.data) setError(page.error);
+    const d = page.data;
+    if (!d) return;
+    const { chapter: c, book: b, siblings: all } = d;
+    setBookTitle(b?.title_gu || b?.title || 'Book');
+    // a newer copy never replaces text being typed; the save's own check catches a clash
+    if (editingRef.current) return;
+    const f: ChapterInput = c
+      ? { id: c.id, book_id: c.book_id, number: c.number, label: c.label, section: c.section, title: c.title, title_gu: c.title_gu, body: c.body }
+      : { id: chapterId, book_id: bookId, number: (all.at(-1)?.number ?? 0) + 1, label: '', section: all.at(-1)?.section ?? '', title: '', title_gu: '', body: '' };
+    setIsNew(!c);
+    openedAt.current = c?.updated_at ?? null;
+    setForm(f);
+    setSaved(JSON.stringify(f));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page.data, page.error]);
 
   const tagsDirty = [...tagIds].sort().join(',') !== savedTags;
   const dirty = (!!form && JSON.stringify(form) !== saved) || tagsDirty;
+  editingRef.current = !!form && JSON.stringify(form) !== saved;
   useEffect(() => {
     setLeaveGuard(() => dirty);
     return () => setLeaveGuard(null);
@@ -136,11 +138,21 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     const row = { ...f, title: f.title.trim() || f.title_gu?.trim() || '' };
     setBusy(true);
     try {
-      if (JSON.stringify(row) !== saved || force) openedAt.current = await saveChapter(row, openedAt.current, force);
+      if (JSON.stringify(row) !== saved || force) {
+        const at = await saveChapter(row, openedAt.current, force);
+        openedAt.current = at;
+        setCached<Awaited<ReturnType<typeof loadChapterPage>>>(keys.chapter(row.id), (old) => ({
+          book: old?.book ?? null,
+          siblings: old?.siblings ?? [],
+          chapter: { ...row, word_count: countWords(row.body), updated_at: at, deleted_at: null },
+        }));
+        invalidate(keys.book(bookId), keys.shelf, 'analytics:');
+      }
       setForm(row);
       setSaved(JSON.stringify(row));
       if ([...tagIdsRef.current].sort().join(',') !== savedTagsRef.current) {
         await setChapterTags(row.id, row.book_id, tagIdsRef.current);
+        invalidate(keys.tagUsage, 'analytics:');
         setSavedTags([...tagIdsRef.current].sort().join(','));
       }
       setIsNew(false);
@@ -167,6 +179,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     if (!(await confirmDialog(`Delete chapter ${form.number}, “${form.title_gu || form.title}”?`, { body: 'Readers stop seeing it after their next update.', ok: 'Delete chapter', danger: true }))) return;
     try {
       await deleteChapter(form.id);
+      invalidate(keys.book(bookId), keys.chapter(form.id), keys.shelf, 'analytics:');
       setLeaveGuard(null);
       toast('Chapter deleted');
       go(`/book/${bookId}`);
@@ -280,7 +293,10 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
               selected={tagIds}
               onChange={setTagIds}
               disabled={!editable || busy}
-              onCreated={(t) => setTagData((d) => (d ? { ...d, tags: [...d.tags, t].sort((a, b) => a.name.localeCompare(b.name)) } : d))}
+              onCreated={(t) => {
+                setTagData((d) => (d ? { ...d, tags: [...d.tags, t].sort((a, b) => a.name.localeCompare(b.name)) } : d));
+                invalidate(keys.tags, keys.tagUsage);
+              }}
             />
           </div>
         ) : null}

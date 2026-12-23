@@ -110,30 +110,12 @@ export async function chapterCounts(bookIds: string[]): Promise<Map<string, numb
   return m;
 }
 
-// The books list is kept between visits (and in this browser between reloads), so the Books page
-// shows at once and is refreshed quietly behind it.
-const SHELF_KEY = 'pustak-editor-shelf';
-type Shelf = { books: Book[]; counts: [string, number][] };
-let shelf: Shelf | null = (() => {
-  try {
-    return JSON.parse(localStorage.getItem(SHELF_KEY) ?? 'null') as Shelf | null;
-  } catch {
-    return null;
-  }
-})();
-export const cachedShelf = () => (shelf ? { books: shelf.books, counts: new Map(shelf.counts) } : null);
-export function rememberShelf(books: Book[], counts: Map<string, number>) {
-  shelf = { books, counts: [...counts] };
-  try {
-    localStorage.setItem(SHELF_KEY, JSON.stringify(shelf));
-  } catch {
-    /* storage full or blocked: the list just loads fresh next time */
-  }
+// an older copy of the books list (before the shared cache) is no longer used
+try {
+  localStorage.removeItem('pustak-editor-shelf');
+} catch {
+  /* no storage */
 }
-export const forgetShelf = () => {
-  shelf = null;
-  localStorage.removeItem(SHELF_KEY);
-};
 
 export async function getBook(id: string): Promise<Book | null> {
   const { data, error } = await supabase.from('books').select(BOOK_COLS).eq('id', id).maybeSingle();

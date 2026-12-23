@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { canEdit, deleteGlossaryEntry, entryAliases, entryMode, GLOSSARY_TYPES, listGlossary, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
+import { useMemo, useState } from 'react';
+import { invalidate, useCached } from '../cache';
+import { keys, loaders } from '../loaders';
+import { canEdit, deleteGlossaryEntry, entryAliases, entryMode, GLOSSARY_TYPES, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
 import { noteText } from '../noteImages';
 import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui';
@@ -11,19 +13,17 @@ const typeLabel = (t: string) => GLOSSARY_TYPES.find((g) => g[0] === t)?.[1] ?? 
 /** The dictionary: words, people and places that a chapter word can open, and what Look up finds. */
 export function DictionaryPage({ role }: { role: Role }) {
   const editable = canEdit(role);
-  const [list, setList] = useState<GlossaryEntry[] | null>(null);
+  const glossary = useCached(keys.glossary, loaders.glossary);
+  const list = glossary.data ?? null;
+  const error = glossary.error && !list ? glossary.error : '';
   const [q, setQ] = useState('');
   const [type, setType] = useState<GlossaryType | 'all'>('all');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const load = () =>
-    listGlossary()
-      .then(setList)
-      .catch((e) => setError(errorText(e)));
-  useEffect(() => {
-    load();
-  }, []);
+  const load = () => {
+    invalidate('analytics:');
+    return glossary.refresh();
+  };
 
   const shown = useMemo(() => {
     if (!list) return [];

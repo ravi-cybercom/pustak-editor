@@ -1,22 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
-import { deleteAlias, deleteNameGroup, listNameGroups, saveAlias, saveNameGroup, type NameGroup } from '../api';
+import { useMemo, useState } from 'react';
+import { invalidate, useCached } from '../cache';
+import { keys, loaders } from '../loaders';
+import { deleteAlias, deleteNameGroup, saveAlias, saveNameGroup, type NameGroup } from '../api';
 import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, promptDialog, toast } from '../ui';
 
 /** Search names: a main name and its other names. Searching any of them finds all of them. */
 export function NamesPage() {
-  const [groups, setGroups] = useState<NameGroup[] | null>(null);
-  const [error, setError] = useState('');
+  const cached = useCached(keys.names, loaders.names);
+  const groups = cached.data ?? null;
+  const error = cached.error && !groups ? cached.error : '';
   const [q, setQ] = useState('');
   const [newName, setNewName] = useState('');
   const [adding, setAdding] = useState<Record<string, string>>({});
-  const load = () =>
-    listNameGroups()
-      .then(setGroups)
-      .catch((e) => setError(errorText(e)));
-  useEffect(() => {
-    load();
-  }, []);
+  const load = () => {
+    invalidate('analytics:');
+    return cached.refresh();
+  };
 
   const shown = useMemo(() => {
     const n = normalizeForSearch(q);

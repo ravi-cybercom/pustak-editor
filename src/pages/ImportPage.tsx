@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { importBook, parseBookText, type ImportedBook } from '../api';
 import { go } from '../router';
+import { invalidate } from '../cache';
+import { keys } from '../loaders';
 import { errorText, Field, toast } from '../ui';
 
 /** Makes a new book from a .txt, .md or .json file: "# " starts each chapter. */
@@ -30,6 +32,7 @@ export function ImportPage() {
     setBusy({ done: 0, total: book.chapters.length });
     try {
       const id = await importBook(book, (done, total) => setBusy({ done, total }));
+      invalidate(keys.shelf, 'analytics:');
       toast(`Imported ${book.chapters.length} chapters`);
       go(`/book/${id}`);
     } catch (e) {

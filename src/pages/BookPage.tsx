@@ -3,9 +3,6 @@ import {
   canEdit,
   ConflictError,
   deleteBook,
-  getBook,
-  listChapters,
-  listPublishers,
   newId,
   renumber,
   saveBook,
@@ -18,6 +15,8 @@ import {
   type Role,
 } from '../api';
 import { go, setLeaveGuard } from '../router';
+import { invalidate, setCached, useCached } from '../cache';
+import { keys, loadBookPage, preload } from '../loaders';
 import { confirmDialog, COVER_COLORS, Cover, errorText, Field, FieldBox, Select, toast } from '../ui';
 
 const blank = (id: string): BookInput => ({
@@ -52,25 +51,41 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   const [lastPick, setLastPick] = useState<number | null>(null);
   const [sectionAsk, setSectionAsk] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const movingRef = useRef(false);
+  movingRef.current = moving;
 
+  // the page opens with what it had last time (or what pointing at the book loaded), then refreshes
+  const page = useCached(keys.book(bookId), () => loadBookPage(bookId));
+  const formRef = useRef(form);
+  formRef.current = form;
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
   useEffect(() => {
-    let alive = true;
-    Promise.all([getBook(bookId), listChapters(bookId), listPublishers()])
-      .then(([b, ch, pubs]) => {
-        if (!alive) return;
-        const f = b ? toInput(b) : blank(bookId);
-        setIsNew(!b);
-        openedAt.current = b?.updated_at ?? null;
-        setForm(f);
-        setSaved(JSON.stringify(f));
-        setChapters(ch);
-        setPublishers(pubs);
-      })
-      .catch((e) => alive && setError(errorText(e)));
-    return () => {
-      alive = false;
-    };
-  }, [bookId]);
+    if (page.error && !page.data) setError(page.error);
+    const d = page.data;
+    if (!d) return;
+    const editing = !!formRef.current && JSON.stringify(formRef.current) !== savedRef.current;
+    // a newer copy never replaces what is being typed; the save's own check catches a clash
+    if (!editing) {
+      const f = d.book ? toInput(d.book) : blank(bookId);
+      setIsNew(!d.book);
+      openedAt.current = d.book?.updated_at ?? null;
+      setForm(f);
+      setSaved(JSON.stringify(f));
+    }
+    if (!movingRef.current) setChapters(d.chapters);
+    setPublishers(d.publishers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page.data, page.error]);
+  /** Keeps the remembered copy in step with a change made here, and the Books list with it. */
+  const remember = (p: { book?: Book | null; chapters?: ChapterHead[] }) => {
+    setCached<Awaited<ReturnType<typeof loadBookPage>>>(keys.book(bookId), (old) => ({
+      book: p.book !== undefined ? p.book : (old?.book ?? null),
+      chapters: p.chapters ?? old?.chapters ?? [],
+      publishers: old?.publishers ?? publishers,
+    }));
+    invalidate(keys.shelf, keys.analytics(true), keys.analytics(false));
+  };
 
   const dirty = !!form && JSON.stringify(form) !== saved;
   useEffect(() => {
@@ -88,9 +103,11 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     if (!form.title.trim()) return toast('Give the book a title first.', 'error');
     setBusy(true);
     try {
-      openedAt.current = await saveBook(form, openedAt.current, force);
+      const at = await saveBook(form, openedAt.current, force);
+      openedAt.current = at;
       setSaved(JSON.stringify(form));
       setIsNew(false);
+      remember({ book: { ...form, language: form.language ?? 'gu', source: 'admin', updated_at: at, deleted_at: null } as Book });
       toast('Book saved');
     } catch (e) {
       if (e instanceof ConflictError) {
@@ -133,6 +150,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
       return;
     try {
       await deleteBook(form.id);
+      invalidate(keys.shelf, keys.bin);
       setSaved(JSON.stringify(form));
       setLeaveGuard(null);
       toast('Book moved to the recycle bin');
@@ -152,6 +170,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     setChapters(next.map((x, k) => ({ ...x, number: k + 1 })));
     try {
       await renumber(next);
+      remember({ chapters: next.map((x, k) => ({ ...x, number: k + 1 })) });
     } catch (e) {
       setChapters(before);
       toast(errorText(e), 'error');
@@ -191,7 +210,9 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     try {
       await setChaptersSection(ids, name);
       const value = name.trim() || null;
-      setChapters((list) => list && list.map((c) => (picked.has(c.id) ? { ...c, section: value } : c)));
+      const updated = chapters.map((c) => (picked.has(c.id) ? { ...c, section: value } : c));
+      setChapters(updated);
+      remember({ chapters: updated });
       toast(value ? `${ids.length} chapters are now in “${value}”` : `${ids.length} chapters taken out of their section`);
       setSectionAsk(null);
       stopSelecting();
@@ -388,7 +409,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                         </span>
                       </div>
                     ) : (
-                    <a className="chapter-link" href={`#/book/${bookId}/chapter/${c.id}`}>
+                    <a className="chapter-link" href={`#/book/${bookId}/chapter/${c.id}`} onMouseEnter={() => preload.chapter(bookId, c.id)} onFocus={() => preload.chapter(bookId, c.id)}>
                       <span className="num">{c.number}</span>
                       <span className="grow">
                         <span className="gu">{c.title_gu || c.title}</span>

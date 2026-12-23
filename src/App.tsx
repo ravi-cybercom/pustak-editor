@@ -1,22 +1,39 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
-import { cachedRole, canEdit, forgetShelf, myRole, pendingSuggestionCount, rememberRole, type Role } from './api';
+import { cachedRole, canEdit, myRole, pendingSuggestionCount, rememberRole, type Role } from './api';
 import { hasUnsaved, useRoute } from './router';
 import { confirmDialog } from './ui';
 import { Login } from './pages/Login';
 import { Books } from './pages/Books';
-import { BookPage } from './pages/BookPage';
-import { ChapterPage } from './pages/ChapterPage';
 import { DialogHost, ThemeSwitch, ToastHost } from './ui';
 import { useTheme } from './theme';
-import { DictionaryPage } from './pages/DictionaryPage';
-import { TagsPage } from './pages/TagsPage';
-import { NamesPage } from './pages/NamesPage';
-import { SuggestionsPage } from './pages/SuggestionsPage';
-import { ImportPage } from './pages/ImportPage';
-import { UsersPage } from './pages/UsersPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
+import { clearCache } from './cache';
+import { preload } from './loaders';
+
+// each section's code loads the first time it is opened (or pointed at), so the site starts faster
+const lazyPage = <K extends string>(load: () => Promise<Record<K, React.ComponentType<any>>>, name: K) => // eslint-disable-line @typescript-eslint/no-explicit-any
+  lazy(() => load().then((m) => ({ default: m[name] })));
+const pageCode = {
+  book: () => import('./pages/BookPage'),
+  chapter: () => import('./pages/ChapterPage'),
+  dictionary: () => import('./pages/DictionaryPage'),
+  tags: () => import('./pages/TagsPage'),
+  names: () => import('./pages/NamesPage'),
+  suggestions: () => import('./pages/SuggestionsPage'),
+  import: () => import('./pages/ImportPage'),
+  users: () => import('./pages/UsersPage'),
+  analytics: () => import('./pages/AnalyticsPage'),
+};
+const BookPage = lazyPage(pageCode.book, 'BookPage');
+const ChapterPage = lazyPage(pageCode.chapter, 'ChapterPage');
+const DictionaryPage = lazyPage(pageCode.dictionary, 'DictionaryPage');
+const TagsPage = lazyPage(pageCode.tags, 'TagsPage');
+const NamesPage = lazyPage(pageCode.names, 'NamesPage');
+const SuggestionsPage = lazyPage(pageCode.suggestions, 'SuggestionsPage');
+const ImportPage = lazyPage(pageCode.import, 'ImportPage');
+const UsersPage = lazyPage(pageCode.users, 'UsersPage');
+const AnalyticsPage = lazyPage(pageCode.analytics, 'AnalyticsPage');
 
 export function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -84,6 +101,12 @@ export function App() {
 
   const [page, a, b, c] = route;
   const admin = role === 'admin';
+  /** Pointing at a tab loads that section's code and data ahead of the click. */
+  const warm = (path: string) => {
+    const code = pageCode[path as keyof typeof pageCode];
+    if (code) code().catch(() => {});
+    preload.section(path, admin);
+  };
   const editor = canEdit(role);
   let body;
   if (page === 'book' && a && b === 'chapter' && c) body = <ChapterPage key={`${a}/${c}`} bookId={a} chapterId={c} role={role} />;
@@ -120,7 +143,15 @@ export function App() {
           {tabs
             .filter(([, , show]) => show)
             .map(([path, label]) => (
-              <a key={path} href={`#/${path}`} className={here === path ? 'on' : ''} aria-current={here === path ? 'page' : undefined}>
+              <a
+                key={path}
+                href={`#/${path}`}
+                className={here === path ? 'on' : ''}
+                aria-current={here === path ? 'page' : undefined}
+                onMouseEnter={() => warm(path)}
+                onFocus={() => warm(path)}
+                onTouchStart={() => warm(path)}
+              >
                 {label}
                 {path === 'suggestions' && pending ? <span className="count">{pending}</span> : null}
               </a>
@@ -139,7 +170,7 @@ export function App() {
                 className="btn secondary sm wide"
                 onClick={async () => {
                   if (hasUnsaved() && !(await confirmDialog('Sign out without saving?', { body: 'The changes on this page are not saved yet.', ok: 'Sign out', danger: true }))) return;
-                  forgetShelf();
+                  clearCache();
                   localStorage.removeItem('pustak-editor-role');
                   supabase.auth.signOut();
                 }}
@@ -150,7 +181,9 @@ export function App() {
           </details>
         </div>
       </header>
-      <main className="page">{body}</main>
+      <main className="page">
+        <Suspense fallback={<div className="muted">Loading…</div>}>{body}</Suspense>
+      </main>
       <ToastHost />
       <DialogHost />
     </>

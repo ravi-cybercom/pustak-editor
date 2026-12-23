@@ -34,4 +34,12 @@ function csp(): Plugin {
 export default defineConfig({
   base: process.env.BASE_PATH ?? '/pustak-editor/',
   plugins: [react(), csp()],
+  build: {
+    // libraries in their own files: they rarely change, so the browser keeps them across updates
+    rollupOptions: {
+      output: {
+        manualChunks: (id) => (id.includes('@supabase') ? 'supabase' : id.includes('node_modules/react') ? 'react' : undefined),
+      },
+    },
+  },
 });
