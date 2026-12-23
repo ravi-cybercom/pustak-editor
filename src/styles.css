@@ -1808,3 +1808,185 @@ a.bar-row:hover .bar-label {
 .switch.on .knob {
   transform: translateX(18px);
 }
+
+/* =====================================================================
+   Design pass: spacing, alignment and states, applied across the site
+   ===================================================================== */
+
+/* the bar that sticks under the header follows the header's real height */
+.editor-bar {
+  top: var(--topbar-h, 56px);
+}
+@media (max-width: 760px) {
+  .editor-bar {
+    top: var(--topbar-h, 98px);
+  }
+}
+
+/* header: on narrower screens the section tabs get their own row, so none is hidden */
+@media (max-width: 1180px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .tabs {
+    order: 3;
+    flex-basis: 100%;
+    margin: 0 -8px;
+    padding: 0 8px 2px;
+    mask-image: linear-gradient(90deg, transparent 0, #000 8px, #000 calc(100% - 16px), transparent 100%);
+  }
+  .topbar-right {
+    margin-left: auto;
+  }
+}
+
+/* chapter list: rows with room between them, the same height, and a clear chosen state */
+.chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chapter-list li {
+  margin: 0;
+}
+.chapter-row {
+  border: 1px solid transparent;
+  padding: 0 4px;
+  min-height: 56px;
+}
+.chapter-link {
+  padding: 10px 8px;
+  gap: 14px;
+}
+.chapter-link .grow {
+  gap: 2px;
+  min-width: 0;
+}
+.chapter-link .grow > span:first-child {
+  line-height: 1.55;
+}
+.chapter-link.pickable {
+  padding-left: 10px;
+}
+.chapter-row.picked {
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--brand-text) 28%, transparent);
+}
+.chapter-row.picked .num {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--brand-text);
+}
+.chapter-row.picked:hover {
+  background: color-mix(in srgb, var(--brand) 14%, var(--card));
+}
+.section-name {
+  margin: 18px 4px 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.chapter-list li:first-child .section-name {
+  margin-top: 4px;
+}
+.select-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: sticky;
+  top: calc(var(--topbar-h, 56px) + 8px);
+  z-index: 3;
+  border: 1px solid color-mix(in srgb, var(--brand-text) 22%, transparent);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 6%);
+}
+.select-bar .check {
+  margin-top: 0;
+}
+
+/* cards and headings line up with the buttons beside them */
+.card > .row.between:first-child {
+  min-height: 36px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.card h2 {
+  line-height: 1.4;
+}
+.row.gap-sm {
+  flex-wrap: wrap;
+}
+
+/* forms: labels line up across two columns, even when one has a hint */
+.two {
+  align-items: start;
+}
+.two > .check {
+  margin-top: 36px;
+}
+.field-label {
+  letter-spacing: 0.1px;
+}
+
+/* book tiles: the same height, the name on two lines at most */
+.tile-text strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.book-tile {
+  align-items: flex-start;
+}
+.book-tile:focus-visible,
+.list-row:focus-visible,
+.chapter-link:focus-visible,
+.stat.link:focus-visible,
+.bar-row:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+}
+
+/* chips: one height everywhere */
+.chip {
+  min-height: 34px;
+}
+
+/* lists of people and dictionary words */
+.list-row {
+  min-height: 60px;
+}
+.list-row .badge {
+  flex: none;
+}
+
+/* page heading on small screens */
+@media (max-width: 600px) {
+  h1 {
+    font-size: 22px;
+  }
+  .page-head .btn {
+    width: 100%;
+  }
+  .page-head > .row {
+    width: 100%;
+  }
+  .dialog {
+    padding: 18px;
+  }
+  .dialog-actions.spread {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .dialog-actions.spread > .row {
+    justify-content: flex-end;
+  }
+  .save-bar {
+    padding: 10px 12px;
+  }
+  .stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .stat-value {
+    font-size: 24px;
+  }
+}

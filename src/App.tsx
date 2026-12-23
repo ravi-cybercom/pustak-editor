@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
-import { canEdit, myRole, pendingSuggestionCount, type Role } from './api';
+import { cachedRole, canEdit, forgetShelf, myRole, pendingSuggestionCount, rememberRole, type Role } from './api';
 import { hasUnsaved, useRoute } from './router';
 import { confirmDialog } from './ui';
 import { Login } from './pages/Login';
@@ -24,6 +24,15 @@ export function App() {
   const route = useRoute();
   const [theme, setTheme] = useTheme();
   const [pending, setPending] = useState(0);
+  // the header's real height, so bars that stick under it (the chapter toolbar) sit right below it
+  const header = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = header.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', `${el.offsetHeight}px`));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [session, role]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -33,9 +42,15 @@ export function App() {
   const email = session?.user.email;
   useEffect(() => {
     if (!email) return setRole(undefined);
+    // the role last seen for this account shows the site at once; the cloud's answer follows
+    const known = cachedRole(email);
+    if (known !== undefined) setRole(known);
     myRole()
-      .then(setRole)
-      .catch(() => setRole(null));
+      .then((r) => {
+        setRole(r);
+        rememberRole(email, r);
+      })
+      .catch(() => setRole((old) => (old === undefined ? null : old)));
   }, [email]);
 
   useEffect(() => {
@@ -96,7 +111,7 @@ export function App() {
   const here = page === 'book' || !page ? '' : page;
   return (
     <>
-      <header className="topbar">
+      <header className="topbar" ref={header}>
         <a className="brand" href="#/">
           <img className="logo" src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" aria-hidden />
           <span className="hide-sm">Pustak editor</span>
@@ -124,6 +139,8 @@ export function App() {
                 className="btn secondary sm wide"
                 onClick={async () => {
                   if (hasUnsaved() && !(await confirmDialog('Sign out without saving?', { body: 'The changes on this page are not saved yet.', ok: 'Sign out', danger: true }))) return;
+                  forgetShelf();
+                  localStorage.removeItem('pustak-editor-role');
                   supabase.auth.signOut();
                 }}
               >

@@ -60,6 +60,19 @@ const fail = (e: { message?: string } | null) => {
 
 export const canEdit = (r: Role) => r === 'admin' || r === 'editor';
 
+const ROLE_KEY = 'pustak-editor-role';
+export function cachedRole(email: string): Role | undefined {
+  try {
+    const v = JSON.parse(localStorage.getItem(ROLE_KEY) ?? 'null') as { email: string; role: Role } | null;
+    return v && v.email === email ? v.role : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function rememberRole(email: string, role: Role) {
+  localStorage.setItem(ROLE_KEY, JSON.stringify({ email, role }));
+}
+
 export async function myRole(): Promise<Role> {
   const rpc = await supabase.rpc('my_role');
   if (!rpc.error) return (rpc.data as Role) ?? null;
@@ -81,17 +94,46 @@ export async function listBooks(deleted = false): Promise<Book[]> {
   return (data ?? []) as Book[];
 }
 
-/** Chapters per book (not deleted), read in pages so a big catalog is counted whole. */
-export async function chapterCounts(): Promise<Map<string, number>> {
+/**
+ * Chapters per book (not deleted). One small count request per book, all at once, instead of
+ * reading every chapter row: quick however many chapters there are.
+ */
+export async function chapterCounts(bookIds: string[]): Promise<Map<string, number>> {
   const m = new Map<string, number>();
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from('chapters').select('book_id').is('deleted_at', null).range(from, from + 999);
-    fail(error);
-    for (const r of data ?? []) m.set(r.book_id, (m.get(r.book_id) ?? 0) + 1);
-    if (!data || data.length < 1000) break;
-  }
+  await Promise.all(
+    bookIds.map(async (id) => {
+      const { count, error } = await supabase.from('chapters').select('id', { count: 'exact', head: true }).eq('book_id', id).is('deleted_at', null);
+      fail(error);
+      m.set(id, count ?? 0);
+    }),
+  );
   return m;
 }
+
+// The books list is kept between visits (and in this browser between reloads), so the Books page
+// shows at once and is refreshed quietly behind it.
+const SHELF_KEY = 'pustak-editor-shelf';
+type Shelf = { books: Book[]; counts: [string, number][] };
+let shelf: Shelf | null = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(SHELF_KEY) ?? 'null') as Shelf | null;
+  } catch {
+    return null;
+  }
+})();
+export const cachedShelf = () => (shelf ? { books: shelf.books, counts: new Map(shelf.counts) } : null);
+export function rememberShelf(books: Book[], counts: Map<string, number>) {
+  shelf = { books, counts: [...counts] };
+  try {
+    localStorage.setItem(SHELF_KEY, JSON.stringify(shelf));
+  } catch {
+    /* storage full or blocked: the list just loads fresh next time */
+  }
+}
+export const forgetShelf = () => {
+  shelf = null;
+  localStorage.removeItem(SHELF_KEY);
+};
 
 export async function getBook(id: string): Promise<Book | null> {
   const { data, error } = await supabase.from('books').select(BOOK_COLS).eq('id', id).maybeSingle();
@@ -363,15 +405,16 @@ export interface Tag {
   sort_order: number;
 }
 
-export async function listTagData(): Promise<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> }> {
+/** Categories and tags; with `usage`, also how many chapters use each tag (reads every tag link). */
+export async function listTagData(usage = true): Promise<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> }> {
   const [categories, tags, uses] = await Promise.all([
     readAll<TagCategory>('tag_categories', 'id, name, sort_order', 'sort_order'),
     readAll<Tag>('tags', 'id, category_id, name, sort_order', 'name'),
-    readAll<{ tag_id: string }>('chapter_tags', 'tag_id', 'tag_id'),
+    usage ? readAll<{ tag_id: string }>('chapter_tags', 'tag_id', 'tag_id') : Promise.resolve([] as { tag_id: string }[]),
   ]);
-  const usage = new Map<string, number>();
-  uses.forEach((u) => usage.set(u.tag_id, (usage.get(u.tag_id) ?? 0) + 1));
-  return { categories, tags, usage };
+  const counts = new Map<string, number>();
+  uses.forEach((u) => counts.set(u.tag_id, (counts.get(u.tag_id) ?? 0) + 1));
+  return { categories, tags, usage: counts };
 }
 
 export async function saveCategory(c: { id?: string; name: string; sort_order?: number }) {

@@ -24,7 +24,9 @@ function csp(): Plugin {
   return {
     name: 'csp',
     apply: 'build',
-    transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${policy}" />`),
+    // the CSP, and an early connection to the cloud so the first data arrives sooner
+    transformIndexHtml: (html) =>
+      html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${policy}" />\n    <link rel="preconnect" href="${url}" crossorigin />`),
   };
 }
 

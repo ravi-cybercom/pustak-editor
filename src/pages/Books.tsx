@@ -1,23 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
-import { canEdit, chapterCounts, listBooks, newId, restoreBook, type Book, type Role } from '../api';
+import { cachedShelf, canEdit, chapterCounts, listBooks, newId, rememberShelf, restoreBook, type Book, type Role } from '../api';
 import { go } from '../router';
 import { Cover, errorText, toast } from '../ui';
 
 export function Books({ role, bin }: { role: Role; bin: boolean }) {
-  const [books, setBooks] = useState<Book[] | null>(null);
-  const [counts, setCounts] = useState<Map<string, number>>(new Map());
+  const cache = bin ? null : cachedShelf();
+  const [books, setBooks] = useState<Book[] | null>(cache?.books ?? null);
+  const [counts, setCounts] = useState<Map<string, number>>(cache?.counts ?? new Map());
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    setBooks(null);
-    Promise.all([listBooks(bin), bin ? Promise.resolve(new Map<string, number>()) : chapterCounts()])
-      .then(([b, c]) => {
+    if (bin) setBooks(null);
+    // the books show as soon as they arrive; chapter counts fill in right after
+    listBooks(bin)
+      .then(async (b) => {
         if (!alive) return;
         setBooks(b);
+        if (bin) return;
+        const c = await chapterCounts(b.map((x) => x.id));
+        if (!alive) return;
         setCounts(c);
+        rememberShelf(b, c);
       })
       .catch((e) => alive && setError(errorText(e)));
     return () => {
@@ -88,7 +94,8 @@ export function Books({ role, bin }: { role: Role; bin: boolean }) {
                 <strong>{b.title_gu || b.title}</strong>
                 {b.title_gu && b.title !== b.title_gu ? <span className="muted small">{b.title}</span> : null}
                 <span className="muted small">
-                  {counts.get(b.id) ?? 0} chapters{b.series ? ` · ${b.series}` : ''}
+                  {counts.has(b.id) ? `${counts.get(b.id)} chapters` : 'Counting chapters…'}
+                  {b.series ? ` · ${b.series}` : ''}
                 </span>
                 {!b.published ? <span className="badge">Hidden from readers</span> : null}
               </div>

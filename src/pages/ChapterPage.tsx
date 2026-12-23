@@ -65,7 +65,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
         );
       })
       .catch(() => setGlossary(new Map()));
-    listTagData()
+    listTagData(false)
       .then(setTagData)
       .catch(() => {});
     chapterTagIds(chapterId)
