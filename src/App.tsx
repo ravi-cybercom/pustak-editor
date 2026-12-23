@@ -98,9 +98,7 @@ export function App() {
     <>
       <header className="topbar">
         <a className="brand" href="#/">
-          <span className="logo" aria-hidden>
-            પ
-          </span>
+          <img className="logo" src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" aria-hidden />
           <span className="hide-sm">Pustak editor</span>
         </a>
         <nav className="tabs" aria-label="Sections">

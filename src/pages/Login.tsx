@@ -17,9 +17,7 @@ export function Login() {
   return (
     <div className="center">
       <form className="card narrow" onSubmit={submit}>
-        <div className="logo big" aria-hidden>
-          પ
-        </div>
+        <img className="logo big" src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" aria-hidden />
         <h1>Pustak editor</h1>
         <p className="muted">Sign in with the account you use in the Pustak app. Admins and editors can change books here.</p>
         <label className="field">
