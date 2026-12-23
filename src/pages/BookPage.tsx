@@ -17,7 +17,7 @@ import {
   type Role,
 } from '../api';
 import { go, setLeaveGuard } from '../router';
-import { confirmDialog, COVER_COLORS, Cover, errorText, Field, toast } from '../ui';
+import { confirmDialog, COVER_COLORS, Cover, errorText, Field, FieldBox, Select, toast } from '../ui';
 
 const blank = (id: string): BookInput => ({
   id,
@@ -199,16 +199,15 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                   <input value={form.series ?? ''} onChange={(e) => set({ series: e.target.value })} />
                 </Field>
               </div>
-              <Field label="Publisher">
-                <select value={form.publisher_id ?? ''} onChange={(e) => set({ publisher_id: e.target.value || null })}>
-                  <option value="">None</option>
-                  {publishers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name_gu || p.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              <FieldBox label="Publisher">
+                <Select
+                  label="Publisher"
+                  value={form.publisher_id ?? ''}
+                  disabled={!editable || busy}
+                  onChange={(v) => set({ publisher_id: v || null })}
+                  options={[{ value: '', label: 'None' }, ...publishers.map((p) => ({ value: p.id, label: p.name_gu || p.name, hint: p.name_gu ? p.name : undefined }))]}
+                />
+              </FieldBox>
               <Field label="Description">
                 <textarea className="gu" rows={3} value={form.description ?? ''} onChange={(e) => set({ description: e.target.value })} />
               </Field>

@@ -84,8 +84,9 @@ export function App() {
     ['names', 'Search names', admin],
     ['suggestions', 'Suggested edits', admin],
     ['import', 'Import book', editor],
+    ['bin', 'Recycle bin', admin],
   ];
-  const here = page === 'book' || page === 'bin' || !page ? '' : page;
+  const here = page === 'book' || !page ? '' : page;
   return (
     <>
       <header className="topbar">

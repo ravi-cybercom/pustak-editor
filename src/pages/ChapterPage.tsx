@@ -161,21 +161,41 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     }
   };
 
-  /** Wraps the selected text, or puts the markup at the cursor, and keeps the cursor in a useful place. */
+  /**
+   * Changes the text and puts the selection back, keeping the page and the text box where they were:
+   * a new value would otherwise send the browser to the end of the box.
+   */
+  const edit = (next: string, selStart: number, selEnd: number) => {
+    const el = area.current;
+    if (!el) return;
+    const boxTop = el.scrollTop;
+    const pageY = window.scrollY;
+    set({ body: next });
+    const restore = () => {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(selStart, selEnd);
+      el.scrollTop = boxTop;
+      window.scrollTo({ top: pageY });
+    };
+    // once after the new text is in, and once more after the browser has laid it out
+    requestAnimationFrame(() => {
+      restore();
+      requestAnimationFrame(() => {
+        el.scrollTop = boxTop;
+        window.scrollTo({ top: pageY });
+      });
+    });
+  };
+  /** Wraps the selected text, or puts the markup at the cursor, with the wrapped words still selected. */
   const wrap = (before: string, after = '', placeholder = '') => {
     const el = area.current;
     if (!el) return;
     const { selectionStart: s, selectionEnd: e, value } = el;
     const picked = value.slice(s, e) || placeholder;
-    const next = value.slice(0, s) + before + picked + after + value.slice(e);
-    set({ body: next });
-    requestAnimationFrame(() => {
-      el.focus();
-      const a = s + before.length;
-      el.setSelectionRange(a, a + picked.length);
-    });
+    const a = s + before.length;
+    edit(value.slice(0, s) + before + picked + after + value.slice(e), a, a + picked.length);
   };
-  /** Puts a mark at the start of each selected line (headings, verses). */
+  /** Puts a mark at the start of each selected line (headings, verses), or takes it off. */
   const linePrefix = (prefix: string) => {
     const el = area.current;
     if (!el) return;
@@ -185,24 +205,16 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     const lines = value.slice(from, to).split('\n');
     const allHave = lines.every((l) => l.startsWith(prefix));
     const changed = lines.map((l) => (allHave ? l.slice(prefix.length) : prefix + l)).join('\n');
-    set({ body: value.slice(0, from) + changed + value.slice(to) });
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(from, from + changed.length);
-    });
+    edit(value.slice(0, from) + changed + value.slice(to), from, from + changed.length);
   };
+  /** [selected words]^[ | ] with the cursor inside the note, ready to type it. */
   const addNote = () => {
     const el = area.current;
     if (!el) return;
     const { selectionStart: s, selectionEnd: e, value } = el;
     const words = value.slice(s, e);
     const before = words ? `[${words}]^[` : '^[';
-    const next = value.slice(0, s) + before + ']' + value.slice(e);
-    set({ body: next });
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(s + before.length, s + before.length);
-    });
+    edit(value.slice(0, s) + before + ']' + value.slice(e), s + before.length, s + before.length);
   };
   const addPicture = async (file: File | undefined) => {
     if (!file) return;

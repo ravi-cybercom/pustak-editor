@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { canEdit, deleteGlossaryEntry, GLOSSARY_TYPES, listGlossary, parseAliases, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
 import { noteText } from '../noteImages';
 import { normalizeForSearch } from '../phonetic';
-import { confirmDialog, errorText, Field, toast } from '../ui';
+import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui';
 
 type Draft = { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string; body: string };
 const empty: Draft = { type: 'word', term: '', term_latin: '', aliases: '', body: '' };
@@ -76,14 +76,12 @@ export function DictionaryPage({ role }: { role: Role }) {
       </div>
       <div className="filters">
         <input className="search grow" type="search" placeholder="Search words, other spellings or meanings" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search the dictionary" />
-        <select value={type} onChange={(e) => setType(e.target.value as GlossaryType | 'all')} aria-label="Kind">
-          <option value="all">All kinds</option>
-          {GLOSSARY_TYPES.map(([v, en, gu]) => (
-            <option key={v} value={v}>
-              {en} · {gu}
-            </option>
-          ))}
-        </select>
+        <Select
+          label="Kind"
+          value={type}
+          onChange={setType}
+          options={[{ value: 'all' as GlossaryType | 'all', label: 'All kinds' }, ...GLOSSARY_TYPES.map(([v, en, gu]) => ({ value: v as GlossaryType | 'all', label: en, hint: gu }))]}
+        />
       </div>
       {error ? <p className="error">{error}</p> : null}
       {!list && !error ? <p className="muted">Loading…</p> : null}
@@ -130,15 +128,9 @@ export function DictionaryPage({ role }: { role: Role }) {
                 <Field label="Word or name">
                   <input className="gu" autoFocus value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
                 </Field>
-                <Field label="Kind">
-                  <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as GlossaryType })}>
-                    {GLOSSARY_TYPES.map(([v, en, gu]) => (
-                      <option key={v} value={v}>
-                        {en} · {gu}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <FieldBox label="Kind">
+                  <Select label="Kind" value={draft.type} onChange={(v) => setDraft({ ...draft, type: v })} options={GLOSSARY_TYPES.map(([v, en, gu]) => ({ value: v, label: en, hint: gu }))} />
+                </FieldBox>
               </div>
               <div className="two">
                 <Field label="In English letters (optional)">
