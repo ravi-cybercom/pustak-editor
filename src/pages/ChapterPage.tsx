@@ -16,10 +16,12 @@ import {
   type Role,
   type Tag,
   type TagCategory,
+  parseAliases,
 } from '../api';
 import { countWords } from '../chapterParser';
 import { Preview } from '../Preview';
 import { TagPicker } from '../TagPicker';
+import { buildGlossaryIndex, modeOfAliases, realAliases, type GlossaryIndex } from '../glossaryMatch';
 import { go, setLeaveGuard } from '../router';
 import { confirmDialog, errorText, Field, toast } from '../ui';
 
@@ -45,12 +47,23 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   const openedAt = useRef<number | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const [glossary, setGlossary] = useState<Map<string, { term: string; body: string }> | undefined>(undefined);
+  const [gIndex, setGIndex] = useState<GlossaryIndex | undefined>(undefined);
   const [tagData, setTagData] = useState<{ categories: TagCategory[]; tags: Tag[] } | null>(null);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [savedTags, setSavedTags] = useState('');
   useEffect(() => {
     listGlossary()
-      .then((l) => setGlossary(new Map(l.map((g) => [g.id, { term: g.term, body: g.body }]))))
+      .then((l) => {
+        setGlossary(new Map(l.map((g) => [g.id, { term: g.term, body: g.body }])));
+        setGIndex(
+          buildGlossaryIndex(
+            l.map((g) => {
+              const a = parseAliases(g.aliases);
+              return { id: g.id, forms: [g.term, ...realAliases(a)], mode: modeOfAliases(a) };
+            }),
+          ),
+        );
+      })
       .catch(() => setGlossary(new Map()));
     listTagData()
       .then(setTagData)
@@ -324,7 +337,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             placeholder="Type or paste the chapter here."
           />
         ) : null}
-        {view !== 'edit' ? <Preview body={body} glossary={glossary} /> : null}
+        {view !== 'edit' ? <Preview body={body} glossary={glossary} index={gIndex} /> : null}
       </div>
 
       <details className="help">

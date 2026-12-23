@@ -1,12 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { isFootnoteMarker, isNoteAnchor, parseChapter, segmentText, type Block } from './chapterParser';
+import { withGlossaryMarks, type GlossaryIndex } from './glossaryMatch';
 
 /** The chapter as the app shows it: headings, paragraphs, verses, pictures, and notes on words. */
 type Open = { title: string; text: string; x: number; y: number; below: boolean };
 type OpenNote = (title: string, text: string, e: MouseEvent<HTMLElement>) => void;
 
-export const Preview = memo(function Preview({ body, glossary }: { body: string; glossary?: Map<string, { term: string; body: string }> }) {
-  const parsed = useMemo(() => parseChapter(body), [body]);
+export const Preview = memo(function Preview({ body, glossary, index }: { body: string; glossary?: Map<string, { term: string; body: string }>; index?: GlossaryIndex }) {
+  // dictionary words in the text open their entry, found the same way the app finds them
+  const parsed = useMemo(() => (index ? withGlossaryMarks(parseChapter(body), index) : parseChapter(body)), [body, index]);
   const notes = Object.entries(parsed.footnotes);
   const box = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<Open | null>(null);

@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { countWords } from './chapterParser';
 import { noteText } from './noteImages';
 import { normalizeForSearch } from './phonetic';
+import { aliasesWithMode, modeOfAliases, realAliases, type GlossaryMode } from './glossaryMatch';
 
 export type Role = 'admin' | 'editor' | 'viewer' | null;
 
@@ -299,11 +300,24 @@ function newGlossaryId(term: string) {
   return `${latin.length >= 3 ? latin : 'g'}-${crypto.randomUUID().slice(0, 6)}`;
 }
 
-export async function saveGlossaryEntry(input: { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string[]; body: string }): Promise<string> {
+/** How the entry's word may change in chapter text, and its other spellings without the mark. */
+export const entryMode = (e: { aliases: string }): GlossaryMode => modeOfAliases(parseAliases(e.aliases));
+export const entryAliases = (e: { aliases: string }): string[] => realAliases(parseAliases(e.aliases));
+
+export async function saveGlossaryEntry(input: {
+  id?: string;
+  type: GlossaryType;
+  term: string;
+  term_latin: string;
+  aliases: string[];
+  body: string;
+  mode: GlossaryMode;
+}): Promise<string> {
   const term = clean(input.term);
   if (!term) throw new Error('Type the word or name first.');
-  const aliases = Array.from(new Set(input.aliases.map(clean).filter((a) => a && a !== term)));
-  const keys = Array.from(new Set([term, ...aliases].map(normalizeForSearch).filter(Boolean)));
+  const spellings = realAliases(Array.from(new Set(input.aliases.map(clean).filter((a) => a && a !== term))));
+  const aliases = aliasesWithMode(spellings, input.mode);
+  const keys = Array.from(new Set([term, ...spellings].map(normalizeForSearch).filter(Boolean)));
   const id = input.id ?? newGlossaryId(term);
   const t = Date.now();
   const body = input.body.normalize('NFC').trim();

@@ -1760,3 +1760,51 @@ a.bar-row:hover .bar-label {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- a switch row (the whole row flips it) */
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, border-color 0.12s;
+}
+.switch-row:hover {
+  background: color-mix(in srgb, var(--muted) 7%, transparent);
+}
+.switch-row .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.switch {
+  flex: none;
+  width: 44px;
+  height: 26px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  position: relative;
+  transition: background 0.18s;
+}
+.switch.on {
+  background: var(--brand);
+}
+.switch .knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  transition: transform 0.18s cubic-bezier(0.3, 0.8, 0.4, 1.2);
+}
+.switch.on .knob {
+  transform: translateX(18px);
+}

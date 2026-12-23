@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { canEdit, deleteGlossaryEntry, GLOSSARY_TYPES, listGlossary, parseAliases, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
+import { canEdit, deleteGlossaryEntry, entryAliases, entryMode, GLOSSARY_TYPES, listGlossary, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
 import { noteText } from '../noteImages';
 import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui';
 
-type Draft = { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string; body: string };
-const empty: Draft = { type: 'word', term: '', term_latin: '', aliases: '', body: '' };
+type Draft = { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string; body: string; allForms: boolean };
+const empty: Draft = { type: 'word', term: '', term_latin: '', aliases: '', body: '', allForms: true };
 const typeLabel = (t: string) => GLOSSARY_TYPES.find((g) => g[0] === t)?.[1] ?? 'Other';
 
 /** The dictionary: words, people and places that a chapter word can open, and what Look up finds. */
@@ -32,13 +32,17 @@ export function DictionaryPage({ role }: { role: Role }) {
   }, [list, q, type]);
 
   const open = (e?: GlossaryEntry) =>
-    setDraft(e ? { id: e.id, type: e.type, term: e.term, term_latin: e.term_latin ?? '', aliases: parseAliases(e.aliases).join(', '), body: e.body } : { ...empty, term: q.trim() });
+    setDraft(
+      e
+        ? { id: e.id, type: e.type, term: e.term, term_latin: e.term_latin ?? '', aliases: entryAliases(e).join(', '), body: e.body, allForms: entryMode(e) !== 'exact' }
+        : { ...empty, term: q.trim() },
+    );
 
   const save = async () => {
     if (!draft) return;
     setBusy(true);
     try {
-      await saveGlossaryEntry({ ...draft, aliases: draft.aliases.split(/[,\n]/) });
+      await saveGlossaryEntry({ ...draft, aliases: draft.aliases.split(/[,\n]/), mode: draft.allForms ? 'all' : 'exact' });
       toast(draft.id ? 'Entry saved' : 'Entry added');
       setDraft(null);
       await load();
@@ -103,6 +107,7 @@ export function DictionaryPage({ role }: { role: Role }) {
               {e.term_latin ? <span className="muted small"> · {e.term_latin}</span> : null}
               <span className="muted small clamp gu">{noteText(e.body)}</span>
             </span>
+            {entryMode(e) === 'all' ? <span className="badge" title="Any word that begins with it">all forms</span> : null}
             <span className="badge">{typeLabel(e.type)}</span>
             <code className="muted small hide-sm">{e.id}</code>
           </button>
@@ -139,6 +144,27 @@ export function DictionaryPage({ role }: { role: Role }) {
                 <Field label="Other spellings" hint="Separate with commas">
                   <input className="gu" value={draft.aliases} onChange={(e) => setDraft({ ...draft, aliases: e.target.value })} />
                 </Field>
+              </div>
+              <div className="switch-row" role="switch" aria-checked={draft.allForms} tabIndex={0}
+                onClick={() => setDraft({ ...draft, allForms: !draft.allForms })}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    setDraft({ ...draft, allForms: !draft.allForms });
+                  }
+                }}
+              >
+                <span className="grow">
+                  <span className="strong">Match every form of the word</span>
+                  <span className="muted small">
+                    {draft.allForms
+                      ? `On: any word that begins with “${draft.term.trim() || 'it'}” opens this entry, with any ending. Other spellings are still found too.`
+                      : 'Off: only this word and the other spellings you typed open this entry.'}
+                  </span>
+                </span>
+                <span className={`switch ${draft.allForms ? 'on' : ''}`} aria-hidden>
+                  <span className="knob" />
+                </span>
               </div>
               <Field label="Meaning" hint="A picture can go on its own line as ![caption](link)">
                 <textarea className="gu" rows={6} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
