@@ -17,7 +17,7 @@ import {
   type Role,
 } from '../api';
 import { go, setLeaveGuard } from '../router';
-import { COVER_COLORS, Cover, errorText, Field, toast } from '../ui';
+import { confirmDialog, COVER_COLORS, Cover, errorText, Field, toast } from '../ui';
 
 const blank = (id: string): BookInput => ({
   id,
@@ -86,7 +86,15 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
       toast('Book saved');
     } catch (e) {
       if (e instanceof ConflictError) {
-        if (window.confirm(`${e.message}\n\nOK saves your version over theirs. Cancel keeps theirs; reload the page to see it.`)) return save(true);
+        const over = await confirmDialog('Someone else saved this book after you opened it', {
+          body: 'Save yours over theirs, or cancel and reload the page to see their version.',
+          ok: 'Save mine over theirs',
+          danger: true,
+        });
+        if (over) {
+          setBusy(false);
+          return save(true);
+        }
       } else toast(errorText(e), 'error');
     } finally {
       setBusy(false);
@@ -107,7 +115,14 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   };
 
   const remove = async () => {
-    if (!window.confirm(`Delete "${form.title_gu || form.title}" and its ${chapters.length} chapters? It goes to the recycle bin, where an admin can restore it.`)) return;
+    if (
+      !(await confirmDialog(`Delete “${form.title_gu || form.title}” and its ${chapters.length} chapters?`, {
+        body: 'It goes to the recycle bin, where an admin can restore it.',
+        ok: 'Delete book',
+        danger: true,
+      }))
+    )
+      return;
     try {
       await deleteBook(form.id);
       setSaved(JSON.stringify(form));

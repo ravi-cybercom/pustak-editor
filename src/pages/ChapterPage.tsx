@@ -1,9 +1,26 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
-import { canEdit, ConflictError, deleteChapter, getBook, getChapter, listChapters, saveChapter, uploadChapterImage, type ChapterInput, type Role } from '../api';
+import {
+  canEdit,
+  chapterTagIds,
+  ConflictError,
+  deleteChapter,
+  getBook,
+  getChapter,
+  listChapters,
+  listGlossary,
+  listTagData,
+  saveChapter,
+  setChapterTags,
+  uploadChapterImage,
+  type ChapterInput,
+  type Role,
+  type Tag,
+  type TagCategory,
+} from '../api';
 import { countWords } from '../chapterParser';
 import { Preview } from '../Preview';
 import { go, setLeaveGuard } from '../router';
-import { errorText, Field, toast } from '../ui';
+import { confirmDialog, errorText, Field, toast } from '../ui';
 
 const HELP = [
   ['## Heading', 'a heading'],
@@ -26,6 +43,24 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   const [view, setView] = useState<'both' | 'edit' | 'preview'>('both');
   const openedAt = useRef<number | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const [glossary, setGlossary] = useState<Map<string, { term: string; body: string }> | undefined>(undefined);
+  const [tagData, setTagData] = useState<{ categories: TagCategory[]; tags: Tag[] } | null>(null);
+  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [savedTags, setSavedTags] = useState('');
+  useEffect(() => {
+    listGlossary()
+      .then((l) => setGlossary(new Map(l.map((g) => [g.id, { term: g.term, body: g.body }]))))
+      .catch(() => setGlossary(new Map()));
+    listTagData()
+      .then(setTagData)
+      .catch(() => {});
+    chapterTagIds(chapterId)
+      .then((ids) => {
+        setTagIds(ids);
+        setSavedTags([...ids].sort().join(','));
+      })
+      .catch(() => {});
+  }, [chapterId]);
 
   useEffect(() => {
     let alive = true;
@@ -47,7 +82,8 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     };
   }, [bookId, chapterId]);
 
-  const dirty = !!form && JSON.stringify(form) !== saved;
+  const tagsDirty = [...tagIds].sort().join(',') !== savedTags;
+  const dirty = (!!form && JSON.stringify(form) !== saved) || tagsDirty;
   useEffect(() => {
     setLeaveGuard(() => dirty);
     return () => setLeaveGuard(null);
@@ -55,6 +91,10 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
 
   const formRef = useRef(form);
   formRef.current = form;
+  const tagIdsRef = useRef(tagIds);
+  tagIdsRef.current = tagIds;
+  const savedTagsRef = useRef(savedTags);
+  savedTagsRef.current = savedTags;
   const saveRef = useRef<(force?: boolean) => void>(() => {});
   // Ctrl+S / Cmd+S saves
   useEffect(() => {
@@ -82,14 +122,23 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     const row = { ...f, title: f.title.trim() || f.title_gu?.trim() || '' };
     setBusy(true);
     try {
-      openedAt.current = await saveChapter(row, openedAt.current, force);
+      if (JSON.stringify(row) !== saved || force) openedAt.current = await saveChapter(row, openedAt.current, force);
       setForm(row);
       setSaved(JSON.stringify(row));
+      if ([...tagIdsRef.current].sort().join(',') !== savedTagsRef.current) {
+        await setChapterTags(row.id, row.book_id, tagIdsRef.current);
+        setSavedTags([...tagIdsRef.current].sort().join(','));
+      }
       setIsNew(false);
       toast('Chapter saved');
     } catch (e) {
       if (e instanceof ConflictError) {
-        if (window.confirm(`${e.message}\n\nOK saves your version over theirs. Cancel keeps theirs; copy your text somewhere first, then reload to see their version.`)) {
+        const over = await confirmDialog('Someone else saved this chapter after you opened it', {
+          body: 'Save yours over theirs, or cancel, copy your text somewhere safe, and reload the page to see their version.',
+          ok: 'Save mine over theirs',
+          danger: true,
+        });
+        if (over) {
           setBusy(false);
           return save(true);
         }
@@ -101,7 +150,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   saveRef.current = save;
 
   const remove = async () => {
-    if (!window.confirm(`Delete chapter ${form.number}, "${form.title_gu || form.title}"?`)) return;
+    if (!(await confirmDialog(`Delete chapter ${form.number}, “${form.title_gu || form.title}”?`, { body: 'Readers stop seeing it after their next update.', ok: 'Delete chapter', danger: true }))) return;
     try {
       await deleteChapter(form.id);
       setLeaveGuard(null);
@@ -196,6 +245,36 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             </Field>
           </div>
         </fieldset>
+        {tagData && tagData.tags.length ? (
+          <div className="field">
+            <span className="field-label">Tags</span>
+            <div className="tag-pick">
+              {[...tagData.categories.map((c) => ({ c: c as TagCategory | null, tags: tagData.tags.filter((t) => t.category_id === c.id) })), { c: null, tags: tagData.tags.filter((t) => !t.category_id || !tagData.categories.some((c) => c.id === t.category_id)) }]
+                .filter((g) => g.tags.length)
+                .map((g) => (
+                  <div key={g.c?.id ?? 'none'} className="tag-row">
+                    <span className="muted small tag-cat">{g.c?.name ?? 'Other'}</span>
+                    {g.tags.map((t) => {
+                      const on = tagIds.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`chip pick ${on ? 'on' : ''}`}
+                          aria-pressed={on}
+                          disabled={!editable || busy}
+                          onClick={() => setTagIds((ids) => (on ? ids.filter((x) => x !== t.id) : [...ids, t.id]))}
+                        >
+                          {on ? '✓ ' : ''}
+                          {t.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <div className="editor-bar">
@@ -249,7 +328,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             placeholder="Type or paste the chapter here."
           />
         ) : null}
-        {view !== 'edit' ? <Preview body={body} /> : null}
+        {view !== 'edit' ? <Preview body={body} glossary={glossary} /> : null}
       </div>
 
       <details className="help">

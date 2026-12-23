@@ -1,5 +1,7 @@
 import { supabase } from './supabase';
 import { countWords } from './chapterParser';
+import { noteText } from './noteImages';
+import { normalizeForSearch } from './phonetic';
 
 export type Role = 'admin' | 'editor' | 'viewer' | null;
 
@@ -221,4 +223,390 @@ export async function uploadChapterImage(file: File): Promise<string> {
   const { error } = await supabase.storage.from('covers').upload(path, file, { contentType: file.type || 'image/jpeg', upsert: true });
   fail(error);
   return supabase.storage.from('covers').getPublicUrl(path).data.publicUrl;
+}
+
+// ======================================================================= admin tools
+
+/** A clearer message for the database's "already exists" refusals. */
+function friendly(e: { message?: string; code?: string } | null, dup: string) {
+  if (!e) return;
+  if (e.code === '23505' || /duplicate key/i.test(e.message ?? '')) throw new Error(dup);
+  fail(e);
+}
+const clean = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ');
+
+/** Reads every row of a table (in pages of 1000), not deleted, ordered. */
+async function readAll<T>(table: string, cols: string, order: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from(table).select(cols).is('deleted_at', null).order(order).range(from, from + 999);
+    fail(error);
+    out.push(...((data ?? []) as T[]));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
+// ---- dictionary (the glossary: words, people, places... that a chapter word can open)
+export const GLOSSARY_TYPES = [
+  ['word', 'Word', 'શબ્દ'],
+  ['person', 'Person', 'વ્યક્તિ'],
+  ['place', 'Place', 'સ્થળ'],
+  ['shastra', 'Scripture', 'શાસ્ત્ર'],
+  ['shlok', 'Shlok', 'શ્લોક'],
+  ['incident', 'Incident', 'પ્રસંગ'],
+  ['analogy', 'Analogy', 'દૃષ્ટાંત'],
+  ['other', 'Other', 'અન્ય'],
+] as const;
+export type GlossaryType = (typeof GLOSSARY_TYPES)[number][0];
+
+export interface GlossaryEntry {
+  id: string;
+  type: GlossaryType;
+  term: string;
+  term_latin: string | null;
+  aliases: string;
+  search_keys: string;
+  body: string;
+  updated_at: number;
+}
+
+export const parseAliases = (json: string): string[] => {
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+export const listGlossary = () => readAll<GlossaryEntry>('glossary', 'id, type, term, term_latin, aliases, search_keys, body, updated_at', 'term');
+
+/** Same rules as the app: an id from the Latin letters of the term (chapters point at it as {g:id}). */
+function newGlossaryId(term: string) {
+  const latin = term.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24);
+  return `${latin.length >= 3 ? latin : 'g'}-${crypto.randomUUID().slice(0, 6)}`;
+}
+
+export async function saveGlossaryEntry(input: { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string[]; body: string }): Promise<string> {
+  const term = clean(input.term);
+  if (!term) throw new Error('Type the word or name first.');
+  const aliases = Array.from(new Set(input.aliases.map(clean).filter((a) => a && a !== term)));
+  const keys = Array.from(new Set([term, ...aliases].map(normalizeForSearch).filter(Boolean)));
+  const id = input.id ?? newGlossaryId(term);
+  const t = Date.now();
+  const body = input.body.normalize('NFC').trim();
+  const { error } = await supabase.from('glossary').upsert({
+    id,
+    type: input.type,
+    term,
+    term_latin: input.term_latin.trim() || null,
+    aliases: JSON.stringify(aliases),
+    search_keys: keys.length ? `|${keys.join('|')}|` : '',
+    body,
+    updated_at: t,
+    deleted_at: null,
+  });
+  fail(error);
+  // older app versions read only the dictionary table: a Word is kept there too, anything else is removed
+  if (input.type === 'word') {
+    const { error: e2 } = await supabase
+      .from('dictionary')
+      .upsert({ id, word: term, normalized: normalizeForSearch(term), meaning: noteText(body) || body, updated_at: t, deleted_at: null });
+    fail(e2);
+  } else await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+  return id;
+}
+
+export async function deleteGlossaryEntry(id: string) {
+  const t = Date.now();
+  const { error } = await supabase.from('glossary').update({ deleted_at: t, updated_at: t }).eq('id', id);
+  fail(error);
+  await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+}
+
+// ---- tags
+export interface TagCategory {
+  id: string;
+  name: string;
+  sort_order: number;
+}
+export interface Tag {
+  id: string;
+  category_id: string | null;
+  name: string;
+  sort_order: number;
+}
+
+export async function listTagData(): Promise<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> }> {
+  const [categories, tags, uses] = await Promise.all([
+    readAll<TagCategory>('tag_categories', 'id, name, sort_order', 'sort_order'),
+    readAll<Tag>('tags', 'id, category_id, name, sort_order', 'name'),
+    readAll<{ tag_id: string }>('chapter_tags', 'tag_id', 'tag_id'),
+  ]);
+  const usage = new Map<string, number>();
+  uses.forEach((u) => usage.set(u.tag_id, (usage.get(u.tag_id) ?? 0) + 1));
+  return { categories, tags, usage };
+}
+
+export async function saveCategory(c: { id?: string; name: string; sort_order?: number }) {
+  const name = clean(c.name);
+  if (!name) throw new Error('Enter a category name.');
+  const { error } = await supabase.from('tag_categories').upsert({ id: c.id ?? newId(), name, sort_order: c.sort_order ?? 0, updated_at: Date.now(), deleted_at: null });
+  friendly(error, `There is already a category called "${name}".`);
+}
+
+/** Deletes a category; its tags stay, without a category (as in the app). */
+export async function deleteCategory(id: string) {
+  const t = Date.now();
+  const { error: e1 } = await supabase.from('tags').update({ category_id: null, updated_at: t }).eq('category_id', id).is('deleted_at', null);
+  fail(e1);
+  const { error } = await supabase.from('tag_categories').update({ deleted_at: t, updated_at: t }).eq('id', id);
+  fail(error);
+}
+
+export async function saveTag(tag: { id?: string; name: string; category_id: string | null; sort_order?: number }) {
+  const name = clean(tag.name);
+  if (!name) throw new Error('Enter a tag name.');
+  const { error } = await supabase
+    .from('tags')
+    .upsert({ id: tag.id ?? newId(), name, category_id: tag.category_id, sort_order: tag.sort_order ?? 0, updated_at: Date.now(), deleted_at: null });
+  friendly(error, `"${name}" already exists in this category.`);
+}
+
+/** Deletes a tag and takes it off every chapter. */
+export async function deleteTag(id: string) {
+  const t = Date.now();
+  const { error: e1 } = await supabase.from('chapter_tags').update({ deleted_at: t, updated_at: t }).eq('tag_id', id).is('deleted_at', null);
+  fail(e1);
+  const { error } = await supabase.from('tags').update({ deleted_at: t, updated_at: t }).eq('id', id);
+  fail(error);
+}
+
+export async function chapterTagIds(chapterId: string): Promise<string[]> {
+  const { data, error } = await supabase.from('chapter_tags').select('tag_id').eq('chapter_id', chapterId).is('deleted_at', null);
+  fail(error);
+  return (data ?? []).map((r) => r.tag_id as string);
+}
+
+/** Makes a chapter's tags exactly `tagIds`. Rows keep the id "<chapter>:<tag>", as in the app. */
+export async function setChapterTags(chapterId: string, bookId: string, tagIds: string[]) {
+  const { data, error } = await supabase.from('chapter_tags').select('id, tag_id, deleted_at').eq('chapter_id', chapterId);
+  fail(error);
+  const t = Date.now();
+  const want = new Set(tagIds);
+  const rows: Record<string, unknown>[] = [];
+  for (const r of data ?? []) {
+    const keep = want.has(r.tag_id);
+    if (keep && r.deleted_at) rows.push({ id: r.id, chapter_id: chapterId, tag_id: r.tag_id, book_id: bookId, updated_at: t, deleted_at: null });
+    if (!keep && !r.deleted_at) rows.push({ id: r.id, chapter_id: chapterId, tag_id: r.tag_id, book_id: bookId, updated_at: t, deleted_at: t });
+    want.delete(r.tag_id);
+  }
+  for (const tagId of want) rows.push({ id: `${chapterId}:${tagId}`, chapter_id: chapterId, tag_id: tagId, book_id: bookId, updated_at: t, deleted_at: null });
+  if (!rows.length) return;
+  const { error: e2 } = await supabase.from('chapter_tags').upsert(rows);
+  fail(e2);
+}
+
+// ---- search names
+export interface NameAlias {
+  id: string;
+  group_id: string;
+  alias: string;
+  normalized: string;
+}
+export interface NameGroup {
+  id: string;
+  primary_name: string;
+  aliases: NameAlias[];
+}
+
+export async function listNameGroups(): Promise<NameGroup[]> {
+  const [groups, aliases] = await Promise.all([
+    readAll<Omit<NameGroup, 'aliases'>>('name_groups', 'id, primary_name', 'primary_name'),
+    readAll<NameAlias>('name_aliases', 'id, group_id, alias, normalized', 'alias'),
+  ]);
+  const by = new Map<string, NameAlias[]>();
+  aliases.forEach((a) => by.set(a.group_id, [...(by.get(a.group_id) ?? []), a]));
+  return groups.map((g) => ({ ...g, aliases: by.get(g.id) ?? [] }));
+}
+
+/** Who already uses this name (as a main name or another name), other than the row being changed. */
+function nameOwner(groups: NameGroup[], n: string, except: { groupId?: string; aliasId?: string }): string | null {
+  for (const g of groups) {
+    if (g.id !== except.groupId && normalizeForSearch(g.primary_name) === n) return g.primary_name;
+    for (const a of g.aliases) if (a.id !== except.aliasId && a.normalized === n) return g.primary_name;
+  }
+  return null;
+}
+
+export async function saveNameGroup(groups: NameGroup[], input: { id?: string; primary_name: string }) {
+  const name = clean(input.primary_name);
+  const n = normalizeForSearch(name);
+  if (!n) throw new Error('Enter a name.');
+  const used = nameOwner(groups, n, { groupId: input.id });
+  if (used) throw new Error(`"${name}" is already used by ${used}.`);
+  let id = input.id;
+  if (!id) {
+    // a deleted name typed again comes back with its old id, as in the app
+    const { data } = await supabase.from('name_groups').select('id, primary_name').not('deleted_at', 'is', null);
+    id = (data ?? []).find((g) => normalizeForSearch(g.primary_name) === n)?.id ?? newId();
+  }
+  const { error } = await supabase.from('name_groups').upsert({ id, primary_name: name, updated_at: Date.now(), deleted_at: null });
+  friendly(error, `"${name}" is already in the list.`);
+}
+
+export async function deleteNameGroup(id: string) {
+  const t = Date.now();
+  const { error: e1 } = await supabase.from('name_aliases').update({ deleted_at: t, updated_at: t }).eq('group_id', id).is('deleted_at', null);
+  fail(e1);
+  const { error } = await supabase.from('name_groups').update({ deleted_at: t, updated_at: t }).eq('id', id);
+  fail(error);
+}
+
+export async function saveAlias(groups: NameGroup[], input: { id?: string; group_id: string; alias: string }) {
+  const alias = clean(input.alias);
+  const n = normalizeForSearch(alias);
+  if (!n) throw new Error('Enter the other name.');
+  const used = nameOwner(groups, n, { aliasId: input.id });
+  if (used) throw new Error(`"${alias}" is already used by ${used}.`);
+  let id = input.id;
+  if (!id) {
+    const { data } = await supabase.from('name_aliases').select('id').eq('normalized', n).not('deleted_at', 'is', null).limit(1);
+    id = data?.[0]?.id ?? newId();
+  }
+  const { error } = await supabase.from('name_aliases').upsert({ id, group_id: input.group_id, alias, normalized: n, updated_at: Date.now(), deleted_at: null });
+  friendly(error, `"${alias}" is already in the list.`);
+}
+
+export async function deleteAlias(id: string) {
+  const t = Date.now();
+  const { error } = await supabase.from('name_aliases').update({ deleted_at: t, updated_at: t }).eq('id', id);
+  fail(error);
+}
+
+// ---- suggested edits
+export interface Suggestion {
+  id: string;
+  book_id: string;
+  chapter_id: string;
+  book_title: string | null;
+  chapter_title: string | null;
+  block_index: number | null;
+  original: string;
+  suggestion: string;
+  comment: string | null;
+  user_email: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export async function listSuggestions(status: Suggestion['status'] | 'all'): Promise<Suggestion[]> {
+  let q = supabase.from('suggested_edits').select('*').order('created_at', { ascending: false }).limit(300);
+  if (status !== 'all') q = q.eq('status', status);
+  const { data, error } = await q;
+  fail(error);
+  return (data ?? []) as Suggestion[];
+}
+
+export async function reviewSuggestion(id: string, status: Suggestion['status'], note: string) {
+  const email = (await supabase.auth.getUser()).data.user?.email ?? null;
+  const { error } = await supabase
+    .from('suggested_edits')
+    .update({ status, review_note: note.trim() || null, reviewed_by: email, reviewed_at: status === 'pending' ? null : new Date().toISOString() })
+    .eq('id', id);
+  fail(error);
+}
+
+export async function deleteSuggestion(id: string) {
+  const { error } = await supabase.from('suggested_edits').delete().eq('id', id);
+  fail(error);
+}
+
+/** Puts the reader's correction into the chapter in the cloud. */
+export async function applySuggestion(s: Suggestion): Promise<'applied' | 'not-found' | 'no-chapter'> {
+  const ch = await getChapter(s.chapter_id);
+  if (!ch || ch.deleted_at) return 'no-chapter';
+  const at = ch.body.indexOf(s.original);
+  if (at < 0) return 'not-found';
+  const { word_count: _w, updated_at, deleted_at: _d, ...rest } = ch;
+  await saveChapter({ ...rest, body: ch.body.slice(0, at) + s.suggestion + ch.body.slice(at + s.original.length) }, updated_at);
+  return 'applied';
+}
+
+export async function pendingSuggestionCount(): Promise<number> {
+  const { count } = await supabase.from('suggested_edits').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+  return count ?? 0;
+}
+
+// ---- import a book from a .txt, .md or .json file
+export interface ImportedBook {
+  title: string;
+  title_gu?: string;
+  author?: string;
+  series?: string;
+  description?: string;
+  chapters: { title: string; title_gu?: string; section?: string; label?: string; body: string }[];
+}
+
+/** Same format as the app: "# " starts a chapter, "## " stays a heading, a first line "Title: ..." names the book. */
+export function parseBookText(text: string, fileName: string): ImportedBook {
+  if (/\.json$/i.test(fileName)) {
+    const raw = JSON.parse(text);
+    if (!raw.title || !Array.isArray(raw.chapters)) throw new Error('The JSON file needs "title" and "chapters".');
+    return {
+      title: raw.title,
+      title_gu: raw.titleGu ?? raw.title_gu,
+      author: raw.author,
+      series: raw.series,
+      description: raw.description,
+      chapters: raw.chapters.map((c: Record<string, string>) => ({ title: c.title, title_gu: c.titleGu ?? c.title_gu, section: c.section, label: c.label, body: c.body ?? '' })),
+    };
+  }
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let title = fileName.replace(/\.[^.]+$/, '');
+  if (/^title:/i.test(lines[0] ?? '')) title = lines.shift()!.replace(/^title:\s*/i, '').trim();
+  const chapters: ImportedBook['chapters'] = [];
+  let cur: { title: string; body: string[] } | null = null;
+  for (const l of lines) {
+    if (/^#\s+/.test(l)) {
+      if (cur) chapters.push({ title: cur.title, body: cur.body.join('\n').trim() });
+      cur = { title: l.replace(/^#\s+/, '').trim(), body: [] };
+    } else {
+      if (!cur) cur = { title: 'Chapter 1', body: [] };
+      cur.body.push(l);
+    }
+  }
+  if (cur) chapters.push({ title: cur.title, body: cur.body.join('\n').trim() });
+  return { title, chapters: chapters.filter((c) => c.title || c.body) };
+}
+
+export async function importBook(b: ImportedBook, onProgress?: (done: number, total: number) => void): Promise<string> {
+  const id = newId();
+  await saveBook(
+    { id, publisher_id: null, title: b.title, title_gu: b.title_gu ?? null, author: b.author ?? null, series: b.series ?? null, description: b.description ?? null, cover_uri: null, cover_color: '#7C2D12', sort_order: 0, published: 1 },
+    null,
+  );
+  const t = Date.now();
+  const rows = b.chapters.map((c, i) => ({
+    id: newId(),
+    book_id: id,
+    number: i + 1,
+    label: c.label ?? String(i + 1),
+    section: c.section?.trim() || null,
+    title: c.title.trim() || `Chapter ${i + 1}`,
+    title_gu: c.title_gu?.trim() || null,
+    body: c.body,
+    word_count: countWords(c.body),
+    updated_at: t,
+    deleted_at: null,
+  }));
+  for (let i = 0; i < rows.length; i += 20) {
+    await write('chapters', rows.slice(i, i + 20));
+    onProgress?.(Math.min(rows.length, i + 20), rows.length);
+  }
+  return id;
 }

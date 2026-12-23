@@ -1,18 +1,26 @@
 import { useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
-import { myRole, type Role } from './api';
+import { canEdit, myRole, pendingSuggestionCount, type Role } from './api';
 import { useRoute } from './router';
 import { Login } from './pages/Login';
 import { Books } from './pages/Books';
 import { BookPage } from './pages/BookPage';
 import { ChapterPage } from './pages/ChapterPage';
-import { ToastHost } from './ui';
+import { DialogHost, ThemeSwitch, ToastHost } from './ui';
+import { useTheme } from './theme';
+import { DictionaryPage } from './pages/DictionaryPage';
+import { TagsPage } from './pages/TagsPage';
+import { NamesPage } from './pages/NamesPage';
+import { SuggestionsPage } from './pages/SuggestionsPage';
+import { ImportPage } from './pages/ImportPage';
 
 export function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [role, setRole] = useState<Role | undefined>(undefined);
   const route = useRoute();
+  const [theme, setTheme] = useTheme();
+  const [pending, setPending] = useState(0);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -27,8 +35,20 @@ export function App() {
       .catch(() => setRole(null));
   }, [email]);
 
+  useEffect(() => {
+    if (role !== 'admin') return;
+    pendingSuggestionCount().then(setPending).catch(() => {});
+  }, [role, route[0]]);
+
+  const themeSwitch = <ThemeSwitch value={theme} onChange={setTheme} />;
   if (session === undefined || (session && role === undefined)) return <div className="center muted">Loading…</div>;
-  if (!session) return <Login />;
+  if (!session)
+    return (
+      <>
+        <div className="corner">{themeSwitch}</div>
+        <Login />
+      </>
+    );
   if (!role)
     return (
       <div className="center">
@@ -45,11 +65,27 @@ export function App() {
     );
 
   const [page, a, b, c] = route;
+  const admin = role === 'admin';
+  const editor = canEdit(role);
   let body;
   if (page === 'book' && a && b === 'chapter' && c) body = <ChapterPage key={`${a}/${c}`} bookId={a} chapterId={c} role={role} />;
   else if (page === 'book' && a) body = <BookPage key={a} bookId={a} role={role} />;
+  else if (page === 'import' && editor) body = <ImportPage />;
+  else if (page === 'dictionary') body = <DictionaryPage role={role} />;
+  else if (page === 'tags') body = <TagsPage role={role} />;
+  else if (page === 'names' && admin) body = <NamesPage />;
+  else if (page === 'suggestions' && admin) body = <SuggestionsPage onCount={setPending} />;
   else body = <Books role={role} bin={page === 'bin'} />;
 
+  const tabs: [string, string, boolean][] = [
+    ['', 'Books', true],
+    ['dictionary', 'Dictionary', true],
+    ['tags', 'Tags', true],
+    ['names', 'Search names', admin],
+    ['suggestions', 'Suggested edits', admin],
+    ['import', 'Import book', editor],
+  ];
+  const here = page === 'book' || page === 'bin' || !page ? '' : page;
   return (
     <>
       <header className="topbar">
@@ -57,19 +93,37 @@ export function App() {
           <span className="logo" aria-hidden>
             પ
           </span>
-          Pustak editor
+          <span className="hide-sm">Pustak editor</span>
         </a>
+        <nav className="tabs" aria-label="Sections">
+          {tabs
+            .filter(([, , show]) => show)
+            .map(([path, label]) => (
+              <a key={path} href={`#/${path}`} className={here === path ? 'on' : ''} aria-current={here === path ? 'page' : undefined}>
+                {label}
+                {path === 'suggestions' && pending ? <span className="count">{pending}</span> : null}
+              </a>
+            ))}
+        </nav>
         <div className="topbar-right">
-          <span className="muted small hide-sm">
-            {email} · {role}
-          </span>
-          <button className="btn ghost sm" onClick={() => supabase.auth.signOut()}>
-            Sign out
-          </button>
+          {themeSwitch}
+          <details className="account">
+            <summary aria-label="Account">
+              <span className="avatar">{(email ?? '?').slice(0, 1).toUpperCase()}</span>
+            </summary>
+            <div className="menu">
+              <div className="small">{email}</div>
+              <div className="muted small">Role: {role}</div>
+              <button className="btn secondary sm wide" onClick={() => supabase.auth.signOut()}>
+                Sign out
+              </button>
+            </div>
+          </details>
         </div>
       </header>
       <main className="page">{body}</main>
       <ToastHost />
+      <DialogHost />
     </>
   );
 }

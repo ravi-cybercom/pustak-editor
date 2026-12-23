@@ -18,6 +18,11 @@ straight to the Pustak Supabase project, the same way the app does.
   (`src/chapterParser.ts`, copied from `shared/chapterParser.ts` in the app; keep them the same).
 - A save warns when someone else saved the same book or chapter after you opened it.
 - Recycle bin (admins): restore deleted books.
+- Dictionary, Tags, Search names (admins), Suggested edits (admins) and Import book (.txt, .md, .json),
+  with the same rules as the app. `src/phonetic.ts` and `src/noteImages.ts` are copied from the app's
+  `shared/` folder.
+- There is no "Upload to cloud": every save here already goes to the cloud.
+- Light, Dark or follow the computer (top right), remembered in each browser.
 
 ## Run it on your computer
 

@@ -1,13 +1,35 @@
-import { memo, useMemo, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { isFootnoteMarker, isNoteAnchor, parseChapter, segmentText, type Block } from './chapterParser';
 
 /** The chapter as the app shows it: headings, paragraphs, verses, pictures, and notes on words. */
-export const Preview = memo(function Preview({ body }: { body: string }) {
+type Open = { title: string; text: string; x: number; y: number; below: boolean };
+type OpenNote = (title: string, text: string, e: MouseEvent<HTMLElement>) => void;
+
+export const Preview = memo(function Preview({ body, glossary }: { body: string; glossary?: Map<string, { term: string; body: string }> }) {
   const parsed = useMemo(() => parseChapter(body), [body]);
   const notes = Object.entries(parsed.footnotes);
+  const box = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState<Open | null>(null);
+  // a click on a note's words opens it in a card next to them, as in the app
+  const openNote: OpenNote = (title, text, e) => {
+    e.stopPropagation();
+    const el = box.current;
+    if (!el) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    const below = r.top - b.top < 140;
+    setOpen({ title, text, x: Math.min(Math.max(8, r.left - b.left + el.scrollLeft), b.width - 300), y: (below ? r.bottom : r.top) - b.top + el.scrollTop, below });
+  };
+  useEffect(() => {
+    if (!open) return;
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null);
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [open]);
+  useEffect(() => setOpen(null), [body]);
   return (
-    <div className="preview gu">
-      {parsed.blocks.length ? parsed.blocks.map((b) => <BlockView key={b.index} block={b} notes={parsed.footnotes} />) : <p className="muted">The preview shows here as you type.</p>}
+    <div className="preview gu" ref={box} onClick={() => setOpen(null)}>
+      {parsed.blocks.length ? parsed.blocks.map((b) => <BlockView key={b.index} block={b} notes={parsed.footnotes} glossary={glossary} openNote={openNote} />) : <p className="muted">The preview shows here as you type.</p>}
       {notes.length ? (
         <div className="notes">
           <div className="notes-title">Notes</div>
@@ -17,6 +39,23 @@ export const Preview = memo(function Preview({ body }: { body: string }) {
               <NoteText text={text} />
             </div>
           ))}
+        </div>
+      ) : null}
+      {open ? (
+        <div
+          className={`note-card ${open.below ? 'below' : 'above'}`}
+          style={{ left: open.x, top: open.y }}
+          role="dialog"
+          aria-label={open.title}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="row between">
+            <strong>{open.title}</strong>
+            <button className="chip-x" aria-label="Close" onClick={() => setOpen(null)}>
+              ×
+            </button>
+          </div>
+          <NoteText text={open.text} />
         </div>
       ) : null}
     </div>
@@ -41,7 +80,7 @@ function inline(s: string): ReactNode {
   return s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\*(.+?)\*/g, '$1');
 }
 
-function BlockView({ block, notes }: { block: Block; notes: Record<string, string> }) {
+function BlockView({ block, notes, glossary, openNote }: { block: Block; notes: Record<string, string>; glossary?: Map<string, { term: string; body: string }>; openNote: OpenNote }) {
   if (block.type === 'divider') return <hr className="divider" />;
   if (block.type === 'image')
     return (
@@ -56,15 +95,40 @@ function BlockView({ block, notes }: { block: Block; notes: Record<string, strin
   const kids = segs.map((seg) => {
     const marks = block.marks.filter((m) => m.start <= seg.start && m.end >= seg.end);
     const marker = marks.find(isFootnoteMarker);
-    if (marker) return <sup key={seg.start} className="marker" title={notes[marker.value ?? ''] ?? 'Missing note'}>[{seg.text}]</sup>;
+    if (marker) {
+      const text = notes[marker.value ?? ''];
+      return (
+        <sup
+          key={seg.start}
+          className={`marker ${text === undefined ? 'missing' : ''}`}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLElement).click()}
+          onClick={(e) => openNote(`Note ${seg.text}`, text ?? 'This note has no text yet. Add a line [^' + seg.text + ']: … at the end of the chapter.', e)}
+        >
+          [{seg.text}]
+        </sup>
+      );
+    }
     let el: ReactNode = seg.text;
     if (marks.some((m) => m.kind === 'bold')) el = <strong>{el}</strong>;
     if (marks.some((m) => m.kind === 'italic')) el = <em>{el}</em>;
     const anchor = marks.find(isNoteAnchor);
     if (anchor) {
-      const text = anchor.kind === 'gloss' ? `Glossary: ${anchor.value}` : (notes[anchor.value ?? ''] ?? 'Missing note');
+      const entry = anchor.kind === 'gloss' ? glossary?.get(anchor.value ?? '') : undefined;
+      const text =
+        anchor.kind === 'gloss'
+          ? (entry?.body ?? (glossary ? `No dictionary entry has the id “${anchor.value}”.` : 'Loading the dictionary…'))
+          : (notes[anchor.value ?? ''] ?? 'This note has no text yet.');
+      const words = block.text.slice(anchor.start, anchor.end);
       el = (
-        <span className={`anchor ${anchor.kind === 'footnote' && !notes[anchor.value ?? ''] ? 'missing' : ''}`} title={text}>
+        <span
+          className={`anchor ${anchor.kind === 'footnote' && !notes[anchor.value ?? ''] ? 'missing' : ''}`}
+          role="button"
+          tabIndex={0}
+          onClick={(e) => openNote(entry?.term ?? words, text, e)}
+          onKeyDown={(e) => e.key === 'Enter' && openNote(entry?.term ?? words, text, e as unknown as MouseEvent<HTMLElement>)}
+        >
           {el}
         </span>
       );
