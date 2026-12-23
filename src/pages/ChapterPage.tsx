@@ -19,6 +19,7 @@ import {
 } from '../api';
 import { countWords } from '../chapterParser';
 import { Preview } from '../Preview';
+import { TagPicker } from '../TagPicker';
 import { go, setLeaveGuard } from '../router';
 import { confirmDialog, errorText, Field, toast } from '../ui';
 
@@ -257,34 +258,17 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             </Field>
           </div>
         </fieldset>
-        {tagData && tagData.tags.length ? (
+        {tagData ? (
           <div className="field">
             <span className="field-label">Tags</span>
-            <div className="tag-pick">
-              {[...tagData.categories.map((c) => ({ c: c as TagCategory | null, tags: tagData.tags.filter((t) => t.category_id === c.id) })), { c: null, tags: tagData.tags.filter((t) => !t.category_id || !tagData.categories.some((c) => c.id === t.category_id)) }]
-                .filter((g) => g.tags.length)
-                .map((g) => (
-                  <div key={g.c?.id ?? 'none'} className="tag-row">
-                    <span className="muted small tag-cat">{g.c?.name ?? 'Other'}</span>
-                    {g.tags.map((t) => {
-                      const on = tagIds.includes(t.id);
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={`chip pick ${on ? 'on' : ''}`}
-                          aria-pressed={on}
-                          disabled={!editable || busy}
-                          onClick={() => setTagIds((ids) => (on ? ids.filter((x) => x !== t.id) : [...ids, t.id]))}
-                        >
-                          {on ? '✓ ' : ''}
-                          {t.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-            </div>
+            <TagPicker
+              categories={tagData.categories}
+              tags={tagData.tags}
+              selected={tagIds}
+              onChange={setTagIds}
+              disabled={!editable || busy}
+              onCreated={(t) => setTagData((d) => (d ? { ...d, tags: [...d.tags, t].sort((a, b) => a.name.localeCompare(b.name)) } : d))}
+            />
           </div>
         ) : null}
       </section>

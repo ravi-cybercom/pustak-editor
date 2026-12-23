@@ -604,9 +604,37 @@ export async function importBook(b: ImportedBook, onProgress?: (done: number, to
     updated_at: t,
     deleted_at: null,
   }));
-  for (let i = 0; i < rows.length; i += 20) {
-    await write('chapters', rows.slice(i, i + 20));
-    onProgress?.(Math.min(rows.length, i + 20), rows.length);
+  // sent in parts of at most 20 chapters or about 400 KB, so long chapters never make one request too big
+  let done = 0;
+  let part: typeof rows = [];
+  let size = 0;
+  const flush = async () => {
+    if (!part.length) return;
+    await write('chapters', part);
+    done += part.length;
+    onProgress?.(done, rows.length);
+    part = [];
+    size = 0;
+  };
+  for (const r of rows) {
+    const n = new Blob([r.body]).size;
+    if (part.length && (part.length >= 20 || size + n > 400_000)) await flush();
+    part.push(r);
+    size += n;
   }
+  await flush();
   return id;
+}
+
+/** Puts many chapters in one section at once; an empty name takes them out of their section. */
+export async function setChaptersSection(ids: string[], section: string) {
+  if (!ids.length) return;
+  const value = section.trim() || null;
+  const t = Date.now();
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    const { data, error } = await supabase.from('chapters').update({ section: value, updated_at: t }).in('id', part).select('id');
+    fail(error);
+    if ((data ?? []).length !== part.length) throw new Error('This account is not allowed to change chapters.');
+  }
 }

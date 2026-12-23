@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { canEdit, deleteCategory, deleteTag, listTagData, saveCategory, saveTag, type Role, type Tag, type TagCategory } from '../api';
+import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, promptDialog, toast } from '../ui';
 
 /** Tags for chapters, in categories. Search can filter by them. */
@@ -8,6 +9,8 @@ export function TagsPage({ role }: { role: Role }) {
   const [data, setData] = useState<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> } | null>(null);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState<Record<string, string>>({});
+  const [q, setQ] = useState('');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const load = () =>
     listTagData()
       .then(setData)
@@ -29,10 +32,19 @@ export function TagsPage({ role }: { role: Role }) {
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading…</p>;
   const known = new Set(data.categories.map((c) => c.id));
-  const groups: { cat: TagCategory | null; tags: Tag[] }[] = [
+  const query = normalizeForSearch(q);
+  const fits = (t: Tag) => !query || normalizeForSearch(t.name).includes(query);
+  const allGroups: { cat: TagCategory | null; tags: Tag[] }[] = [
     ...data.categories.map((c) => ({ cat: c, tags: data.tags.filter((t) => t.category_id === c.id) })),
     { cat: null, tags: data.tags.filter((t) => !t.category_id || !known.has(t.category_id)) },
   ];
+  // while searching: only the matching tags, and categories whose name matches or that hold a match
+  const groups = query
+    ? allGroups
+        .map((g) => (g.cat && normalizeForSearch(g.cat.name).includes(query) ? g : { ...g, tags: g.tags.filter(fits) }))
+        .filter((g) => g.tags.length || (g.cat && normalizeForSearch(g.cat.name).includes(query)))
+    : allGroups;
+  const found = groups.reduce((n, g) => n + g.tags.length, 0);
 
   const addTag = (catId: string | null) => {
     const key = catId ?? '';
@@ -63,6 +75,15 @@ export function TagsPage({ role }: { role: Role }) {
           </button>
         ) : null}
       </div>
+      <div className="search-box big">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+          <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+        <input type="search" placeholder={`Search ${data.tags.length} tags and categories`} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search tags" autoFocus />
+        {q ? <span className="muted small">{found} found</span> : null}
+      </div>
+      {query && !groups.length ? <p className="muted empty">No tag or category matches “{q.trim()}”.</p> : null}
       <div className="tag-groups">
         {groups.map(({ cat, tags }) =>
           !cat && !tags.length ? null : (
@@ -93,7 +114,7 @@ export function TagsPage({ role }: { role: Role }) {
                 ) : null}
               </div>
               <div className="chips">
-                {tags.map((t) => (
+                {(query || expanded.has(cat?.id ?? '') ? tags : tags.slice(0, 60)).map((t) => (
                   <span key={t.id} className="chip">
                     <span>{t.name}</span>
                     <span className="muted small">{data.usage.get(t.id) ?? 0}</span>
@@ -127,6 +148,11 @@ export function TagsPage({ role }: { role: Role }) {
                   </span>
                 ))}
                 {!tags.length ? <span className="muted small">No tags yet.</span> : null}
+                {!query && tags.length > 60 && !expanded.has(cat?.id ?? '') ? (
+                  <button className="btn ghost sm" onClick={() => setExpanded((x) => new Set([...x, cat?.id ?? '']))}>
+                    Show all {tags.length}
+                  </button>
+                ) : null}
               </div>
               {editable ? (
                 <form
