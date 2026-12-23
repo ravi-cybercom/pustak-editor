@@ -1634,10 +1634,18 @@ kbd {
 }
 .bar-row {
   display: grid;
-  grid-template-columns: minmax(90px, 1.1fr) 2fr auto;
-  gap: 10px;
+  /* the same three columns on every row, so every bar starts and ends in line */
+  grid-template-columns: minmax(0, 38%) minmax(0, 1fr) 44px;
+  gap: 12px;
   align-items: center;
   color: var(--ink);
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  transition: background 0.12s;
+}
+a.bar-row:hover {
+  background: color-mix(in srgb, var(--muted) 9%, transparent);
 }
 a.bar-row:hover {
   text-decoration: none;
@@ -1669,6 +1677,56 @@ a.bar-row:hover .bar-label {
 }
 .bar-value {
   white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 14px;
+}
+.bars {
+  gap: 2px !important;
+}
+.more-link {
+  margin-top: 8px;
+}
+.link-chip {
+  color: var(--ink);
+  transition: border-color 0.12s, background 0.12s;
+}
+.link-chip:hover {
+  text-decoration: none;
+  border-color: var(--brand-text);
+  background: var(--tint);
+}
+.stat-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.stat-arrow {
+  color: var(--muted);
+  transition: transform 0.15s, color 0.15s;
+}
+.stat.link {
+  cursor: pointer;
+  transition: transform 0.12s, box-shadow 0.15s, border-color 0.15s;
+}
+.stat.link:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow), 0 8px 24px rgb(0 0 0 / 8%);
+}
+.stat.link:hover .stat-arrow {
+  color: var(--brand-text);
+  transform: translateX(3px);
+}
+.stat.link:active {
+  transform: scale(0.98);
+}
+.stat.link.alert {
+  border-color: color-mix(in srgb, var(--brand-text) 45%, var(--border));
+  background: linear-gradient(180deg, var(--tint), var(--card) 70%);
+}
+.stat.link.alert .stat-value {
+  color: var(--brand-text);
 }
 .recent {
   list-style: none;
