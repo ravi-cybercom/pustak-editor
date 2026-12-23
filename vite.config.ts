@@ -1,8 +1,35 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
+
+/**
+ * A Content Security Policy for the published site: scripts only from the site itself, data only
+ * from the Pustak Supabase project, no plugins, no other site's forms. GitHub Pages cannot send
+ * headers, so it goes in a <meta> tag (added to the build only; the dev server needs inline scripts).
+ */
+function csp(): Plugin {
+  const url = /SUPABASE_URL = '([^']+)'/.exec(readFileSync('src/config.ts', 'utf8'))?.[1] ?? '';
+  const host = url.replace(/^https:\/\//, '');
+  const policy = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' https: data: blob:",
+    "font-src 'self'",
+    `connect-src 'self' ${url} wss://${host}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+  return {
+    name: 'csp',
+    apply: 'build',
+    transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${policy}" />`),
+  };
+}
 
 // GitHub Pages serves the site under /<repo name>/
 export default defineConfig({
   base: process.env.BASE_PATH ?? '/pustak-editor/',
-  plugins: [react()],
+  plugins: [react(), csp()],
 });

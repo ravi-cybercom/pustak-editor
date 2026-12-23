@@ -48,3 +48,6 @@ export function useRoute(): string[] {
 export function go(path: string) {
   window.location.hash = path;
 }
+
+/** True when the page open now has changes that are not saved. */
+export const hasUnsaved = () => !!(guard && guard());

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { canEdit, myRole, pendingSuggestionCount, type Role } from './api';
-import { useRoute } from './router';
+import { hasUnsaved, useRoute } from './router';
+import { confirmDialog } from './ui';
 import { Login } from './pages/Login';
 import { Books } from './pages/Books';
 import { BookPage } from './pages/BookPage';
@@ -14,6 +15,8 @@ import { TagsPage } from './pages/TagsPage';
 import { NamesPage } from './pages/NamesPage';
 import { SuggestionsPage } from './pages/SuggestionsPage';
 import { ImportPage } from './pages/ImportPage';
+import { UsersPage } from './pages/UsersPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 
 export function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -75,14 +78,18 @@ export function App() {
   else if (page === 'tags') body = <TagsPage role={role} />;
   else if (page === 'names' && admin) body = <NamesPage />;
   else if (page === 'suggestions' && admin) body = <SuggestionsPage onCount={setPending} />;
+  else if (page === 'users' && admin) body = <UsersPage me={email ?? ''} />;
+  else if (page === 'analytics') body = <AnalyticsPage role={role} />;
   else body = <Books role={role} bin={page === 'bin'} />;
 
   const tabs: [string, string, boolean][] = [
     ['', 'Books', true],
+    ['analytics', 'Analytics', true],
     ['dictionary', 'Dictionary', true],
     ['tags', 'Tags', true],
     ['names', 'Search names', admin],
     ['suggestions', 'Suggested edits', admin],
+    ['users', 'Users', admin],
     ['import', 'Import book', editor],
     ['bin', 'Recycle bin', admin],
   ];
@@ -115,7 +122,13 @@ export function App() {
             <div className="menu">
               <div className="small">{email}</div>
               <div className="muted small">Role: {role}</div>
-              <button className="btn secondary sm wide" onClick={() => supabase.auth.signOut()}>
+              <button
+                className="btn secondary sm wide"
+                onClick={async () => {
+                  if (hasUnsaved() && !(await confirmDialog('Sign out without saving?', { body: 'The changes on this page are not saved yet.', ok: 'Sign out', danger: true }))) return;
+                  supabase.auth.signOut();
+                }}
+              >
                 Sign out
               </button>
             </div>

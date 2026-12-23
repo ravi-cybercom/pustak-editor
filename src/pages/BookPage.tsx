@@ -51,6 +51,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   const [hideAssigned, setHideAssigned] = useState(false);
   const [lastPick, setLastPick] = useState<number | null>(null);
   const [sectionAsk, setSectionAsk] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -142,7 +143,8 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   };
 
   const move = async (i: number, to: number) => {
-    if (to < 0 || to >= chapters.length) return;
+    if (moving || to < 0 || to >= chapters.length) return;
+    setMoving(true);
     const next = [...chapters];
     const [c] = next.splice(i, 1);
     next.splice(to, 0, c);
@@ -153,6 +155,8 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     } catch (e) {
       setChapters(before);
       toast(errorText(e), 'error');
+    } finally {
+      setMoving(false);
     }
   };
 
@@ -361,15 +365,12 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                   {showSection ? <div className="section-name">{c.section}</div> : null}
                   <div className={`chapter-row ${selecting && picked.has(c.id) ? 'picked' : ''}`}>
                     {selecting ? (
-                      <label
+                      <div
                         className="chapter-link pickable"
                         tabIndex={0}
                         role="checkbox"
                         aria-checked={picked.has(c.id)}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          pick(c, e.shiftKey);
-                        }}
+                        onClick={(e) => pick(c, e.shiftKey)}
                         onKeyDown={(e) => {
                           if (e.key === ' ' || e.key === 'Enter') {
                             e.preventDefault();
@@ -377,13 +378,15 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                           }
                         }}
                       >
-                        <input type="checkbox" checked={picked.has(c.id)} readOnly tabIndex={-1} aria-hidden />
+                        <span className={`tick ${picked.has(c.id) ? 'on' : ''}`} aria-hidden>
+                          {picked.has(c.id) ? '✓' : ''}
+                        </span>
                         <span className="num">{c.number}</span>
                         <span className="grow">
                           <span className="gu">{c.title_gu || c.title}</span>
                           <span className="muted small">{c.section ? `Section: ${c.section}` : 'No section'}</span>
                         </span>
-                      </label>
+                      </div>
                     ) : (
                     <a className="chapter-link" href={`#/book/${bookId}/chapter/${c.id}`}>
                       <span className="num">{c.number}</span>
@@ -398,10 +401,10 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                     )}
                     {editable && !f && !selecting ? (
                       <span className="move">
-                        <button className="icon" aria-label={`Move ${c.title} up`} disabled={i === 0} onClick={() => move(i, i - 1)}>
+                        <button className="icon" aria-label={`Move ${c.title} up`} disabled={i === 0 || moving} onClick={() => move(i, i - 1)}>
                           ↑
                         </button>
-                        <button className="icon" aria-label={`Move ${c.title} down`} disabled={i === chapters.length - 1} onClick={() => move(i, i + 1)}>
+                        <button className="icon" aria-label={`Move ${c.title} down`} disabled={i === chapters.length - 1 || moving} onClick={() => move(i, i + 1)}>
                           ↓
                         </button>
                       </span>

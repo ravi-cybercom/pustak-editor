@@ -50,10 +50,24 @@ export function FieldBox({ label, hint, children }: { label: string; hint?: stri
   );
 }
 
+/**
+ * A book's cover: the uploaded picture, or, when there is none or it will not load (a cover still
+ * on a phone, a broken link), the book's name on its colour, as in the app.
+ */
 export function Cover({ title, uri, color, size = 'md' }: { title: string; uri: string | null; color: string | null; size?: 'sm' | 'md' }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const usable = !!uri && /^https:\/\//i.test(uri) && failed !== uri;
   return (
-    <div className={`cover ${size}`} style={{ background: color || '#B4441A' }}>
-      {uri ? <img src={uri} alt="" loading="lazy" /> : <span>{title.slice(0, 18)}</span>}
+    <div className={`cover ${size} ${usable ? '' : 'text'}`} style={{ background: color || '#7C2D12' }} aria-hidden>
+      {usable ? (
+        <img src={uri!} alt="" loading="lazy" onError={() => setFailed(uri)} />
+      ) : (
+        <>
+          <span className="cover-rule" />
+          <span className="cover-title">{title || 'Book'}</span>
+          <span className="cover-rule" />
+        </>
+      )}
     </div>
   );
 }
@@ -179,15 +193,32 @@ export function Select<T extends string>({
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [place, setPlace] = useState<React.CSSProperties>({});
   const wrap = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const current = options.find((o) => o.value === value);
   useEffect(() => {
     if (!open) return;
     setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+    // the list opens below the button, or above it when there is no room below
+    const r = btn.current!.getBoundingClientRect();
+    const room = window.innerHeight - r.bottom;
+    const h = Math.min(300, options.length * 40 + 12);
+    setPlace(room < h + 12 && r.top > room ? { left: r.left, width: r.width, bottom: window.innerHeight - r.top + 6 } : { left: r.left, width: r.width, top: r.bottom + 6 });
     const away = (e: MouseEvent) => !wrap.current?.contains(e.target as Node) && setOpen(false);
+    // scrolling the page or resizing the window closes it, as the browser's own list does
+    const close = (e: Event) => {
+      if (!(e.target instanceof Node && list.current?.contains(e.target))) setOpen(false);
+    };
     document.addEventListener('mousedown', away);
-    return () => document.removeEventListener('mousedown', away);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   useEffect(() => {
@@ -227,6 +258,7 @@ export function Select<T extends string>({
   return (
     <div className={`select ${open ? 'open' : ''} ${className}`} ref={wrap}>
       <button
+        ref={btn}
         type="button"
         className="select-button"
         aria-haspopup="listbox"
@@ -242,7 +274,7 @@ export function Select<T extends string>({
         </svg>
       </button>
       {open ? (
-        <ul className="select-list" role="listbox" aria-label={label} ref={list}>
+        <ul className="select-list" role="listbox" aria-label={label} ref={list} style={place}>
           {options.map((o, i) => (
             <li
               key={o.value}

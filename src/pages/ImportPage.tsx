@@ -33,7 +33,8 @@ export function ImportPage() {
       toast(`Imported ${book.chapters.length} chapters`);
       go(`/book/${id}`);
     } catch (e) {
-      toast(errorText(e), 'error');
+      // the book may already hold the chapters that went up before the failure
+      toast(`${errorText(e)} Part of the book may already be saved; check Books before importing again.`, 'error');
       setBusy(null);
     }
   };

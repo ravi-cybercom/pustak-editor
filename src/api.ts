@@ -156,11 +156,12 @@ export async function saveBook(b: BookInput, openedAt: number | null, force = fa
 /** Same as deleting in the app: the book and its chapters share one time, so a restore brings them back together. */
 export async function deleteBook(id: string) {
   const t = Date.now();
+  // the book first: if that is refused, no chapter has been touched
+  const { data, error } = await supabase.from('books').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null).select('id');
+  fail(error);
+  if (!data?.length) throw new Error('This book could not be deleted. It may already be in the recycle bin, or this account may not delete books.');
   const { error: e1 } = await supabase.from('chapters').update({ deleted_at: t, updated_at: t }).eq('book_id', id).is('deleted_at', null);
   fail(e1);
-  const { data, error } = await supabase.from('books').update({ deleted_at: t, updated_at: t }).eq('id', id).select('id');
-  fail(error);
-  if (!data?.length) throw new Error('Only admins can delete books.');
 }
 
 export async function restoreBook(id: string): Promise<string> {
@@ -201,15 +202,25 @@ export async function renumber(ordered: ChapterHead[]) {
   const t = Date.now();
   const moved = ordered.map((c, i) => ({ c, n: i + 1 })).filter(({ c, n }) => c.number !== n);
   for (const { c, n } of moved) {
-    const { error } = await supabase.from('chapters').update({ number: n, updated_at: t }).eq('id', c.id);
+    const { data, error } = await supabase.from('chapters').update({ number: n, updated_at: t }).eq('id', c.id).select('id');
     fail(error);
+    if (!data?.length) throw new Error('This account is not allowed to change chapters.');
   }
 }
 
+const IMAGE_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+/** Only real pictures go up (never a web page or script dressed as one), at most 8 MB. */
+function checkImage(file: File): { ext: string; type: string } {
+  const ext = IMAGE_TYPES[file.type];
+  if (!ext) throw new Error('Choose a JPG, PNG, WebP or GIF picture.');
+  if (file.size > 8 * 1024 * 1024) throw new Error('That picture is larger than 8 MB. Choose a smaller one.');
+  return { ext, type: file.type };
+}
+
 export async function uploadCover(bookId: string, file: File): Promise<string> {
-  const ext = (file.name.split('.').pop() ?? 'jpg').toLowerCase().slice(0, 4);
-  const path = `${bookId}-${Date.now()}.${ext}`;
-  const { error } = await supabase.storage.from('covers').upload(path, file, { contentType: file.type || 'image/jpeg', upsert: true });
+  const { ext, type } = checkImage(file);
+  const path = `${bookId.replace(/[^a-zA-Z0-9-]/g, '')}-${Date.now()}.${ext}`;
+  const { error } = await supabase.storage.from('covers').upload(path, file, { contentType: type, upsert: false });
   fail(error);
   return supabase.storage.from('covers').getPublicUrl(path).data.publicUrl;
 }
@@ -218,9 +229,9 @@ export const newId = () => crypto.randomUUID();
 
 /** A picture for inside a chapter: returns its public link, for a ![caption](link) line. */
 export async function uploadChapterImage(file: File): Promise<string> {
-  const ext = (file.name.split('.').pop() ?? 'jpg').toLowerCase().slice(0, 4);
-  const path = `images/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-  const { error } = await supabase.storage.from('covers').upload(path, file, { contentType: file.type || 'image/jpeg', upsert: true });
+  const { ext, type } = checkImage(file);
+  const path = `images/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+  const { error } = await supabase.storage.from('covers').upload(path, file, { contentType: type, upsert: false });
   fail(error);
   return supabase.storage.from('covers').getPublicUrl(path).data.publicUrl;
 }
@@ -637,4 +648,152 @@ export async function setChaptersSection(ids: string[], section: string) {
     fail(error);
     if ((data ?? []).length !== part.length) throw new Error('This account is not allowed to change chapters.');
   }
+}
+
+// ---- users and roles (admins)
+export type UserRole = 'admin' | 'editor' | 'viewer';
+export interface RoleRow {
+  email: string;
+  role: UserRole;
+  name: string | null;
+  updated_at: string;
+}
+export interface Account {
+  email: string;
+  created_at: string;
+  last_sign_in_at: string | null;
+}
+
+export async function listUserRoles(): Promise<RoleRow[]> {
+  const { data, error } = await supabase.from('user_roles').select('email, role, name, updated_at').order('email');
+  fail(error);
+  return (data ?? []) as RoleRow[];
+}
+
+export async function listAccounts(): Promise<Account[]> {
+  const { data, error } = await supabase.rpc('admin_list_accounts');
+  fail(error);
+  return (data ?? []) as Account[];
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export async function saveUserRole(row: { email: string; role: UserRole; name: string }) {
+  const email = row.email.trim().toLowerCase();
+  if (!EMAIL.test(email)) throw new Error('Enter a full email address.');
+  const { error } = await supabase.from('user_roles').upsert({ email, role: row.role, name: row.name.trim() || null });
+  if (error && /At least one admin/i.test(error.message)) throw new Error('There has to be at least one admin.');
+  fail(error);
+}
+
+/** Takes away the person's role: they can no longer read or edit, but their account stays. */
+export async function removeUserRole(email: string) {
+  const { error } = await supabase.from('user_roles').delete().eq('email', email);
+  if (error && /At least one admin/i.test(error.message)) throw new Error('There has to be at least one admin.');
+  fail(error);
+}
+
+/** Removes the role and deletes the sign-in account for good. */
+export async function deleteUserAccount(email: string) {
+  const { error } = await supabase.rpc('admin_delete_user', { target_email: email });
+  if (error && /yourself/i.test(error.message)) throw new Error('You cannot delete your own account.');
+  if (error && /At least one admin/i.test(error.message)) throw new Error('There has to be at least one admin.');
+  fail(error);
+}
+
+// ---- analytics: what the cloud knows. Reading time and opens stay on each phone and are not here.
+export interface Analytics {
+  books: { total: number; hidden: number; deleted: number };
+  chapters: number;
+  words: number;
+  perBook: { id: string; title: string; chapters: number; words: number; updated: number }[];
+  tags: { total: number; categories: number; top: { name: string; n: number }[]; chaptersTagged: number };
+  dictionary: { total: number; byType: Record<string, number> };
+  names: { groups: number; aliases: number };
+  suggestions: { pending: number; accepted: number; rejected: number; topChapters: { title: string; n: number }[] } | null;
+  users: { roles: Record<string, number>; accounts: number; waiting: number; active7: number; active30: number; neverSignedIn: number } | null;
+  recent: { kind: 'book' | 'chapter'; title: string; at: number; bookId: string; chapterId?: string }[];
+}
+
+export async function loadAnalytics(admin: boolean): Promise<Analytics> {
+  const [books, deleted, heads, tagData, glossary, names] = await Promise.all([
+    listBooks(),
+    listBooks(true),
+    readAll<{ id: string; book_id: string; title: string; title_gu: string | null; word_count: number; updated_at: number }>(
+      'chapters',
+      'id, book_id, title, title_gu, word_count, updated_at',
+      'updated_at',
+    ),
+    listTagData(),
+    listGlossary(),
+    admin ? listNameGroups() : Promise.resolve([] as NameGroup[]),
+  ]);
+  const live = new Set(books.map((b) => b.id));
+  const ch = heads.filter((c) => live.has(c.book_id));
+  const perBook = books
+    .map((b) => {
+      const mine = ch.filter((c) => c.book_id === b.id);
+      return {
+        id: b.id,
+        title: b.title_gu || b.title,
+        chapters: mine.length,
+        words: mine.reduce((n, c) => n + (c.word_count || 0), 0),
+        updated: Math.max(Number(b.updated_at), ...mine.map((c) => Number(c.updated_at))),
+      };
+    })
+    .sort((a, b) => b.words - a.words);
+  const byName = new Map(tagData.tags.map((t) => [t.id, t.name]));
+  const top = [...tagData.usage.entries()]
+    .filter(([id]) => byName.has(id))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([id, n]) => ({ name: byName.get(id)!, n }));
+  const tagged = await readAll<{ chapter_id: string }>('chapter_tags', 'chapter_id', 'chapter_id');
+  const byType: Record<string, number> = {};
+  glossary.forEach((g) => (byType[g.type] = (byType[g.type] ?? 0) + 1));
+  const bookTitle = new Map(books.map((b) => [b.id, b.title_gu || b.title]));
+  const recent = [
+    ...books.map((b) => ({ kind: 'book' as const, title: b.title_gu || b.title, at: Number(b.updated_at), bookId: b.id })),
+    ...ch.map((c) => ({ kind: 'chapter' as const, title: `${bookTitle.get(c.book_id)} › ${c.title_gu || c.title}`, at: Number(c.updated_at), bookId: c.book_id, chapterId: c.id })),
+  ]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 12);
+
+  let suggestions: Analytics['suggestions'] = null;
+  let users: Analytics['users'] = null;
+  if (admin) {
+    const [sugg, roles, accounts] = await Promise.all([listSuggestions('all'), listUserRoles(), listAccounts().catch(() => [] as Account[])]);
+    const counts = new Map<string, number>();
+    sugg.forEach((s) => counts.set(`${s.book_title ?? ''} › ${s.chapter_title ?? ''}`, (counts.get(`${s.book_title ?? ''} › ${s.chapter_title ?? ''}`) ?? 0) + 1));
+    suggestions = {
+      pending: sugg.filter((s) => s.status === 'pending').length,
+      accepted: sugg.filter((s) => s.status === 'accepted').length,
+      rejected: sugg.filter((s) => s.status === 'rejected').length,
+      topChapters: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([title, n]) => ({ title, n })),
+    };
+    const roleCount: Record<string, number> = {};
+    roles.forEach((r) => (roleCount[r.role] = (roleCount[r.role] ?? 0) + 1));
+    const withRole = new Set(roles.map((r) => r.email));
+    const now = Date.now();
+    const seen = (a: Account, days: number) => !!a.last_sign_in_at && now - new Date(a.last_sign_in_at).getTime() < days * 86400_000;
+    users = {
+      roles: roleCount,
+      accounts: accounts.length,
+      waiting: accounts.filter((a) => !withRole.has(a.email)).length,
+      active7: accounts.filter((a) => seen(a, 7)).length,
+      active30: accounts.filter((a) => seen(a, 30)).length,
+      neverSignedIn: roles.filter((r) => !accounts.some((a) => a.email === r.email)).length,
+    };
+  }
+  return {
+    books: { total: books.length, hidden: books.filter((b) => !b.published).length, deleted: deleted.length },
+    chapters: ch.length,
+    words: ch.reduce((n, c) => n + (c.word_count || 0), 0),
+    perBook,
+    tags: { total: tagData.tags.length, categories: tagData.categories.length, top, chaptersTagged: new Set(tagged.map((t) => t.chapter_id)).size },
+    dictionary: { total: glossary.length, byType },
+    names: { groups: names.length, aliases: names.reduce((n, g) => n + g.aliases.length, 0) },
+    suggestions,
+    users,
+    recent,
+  };
 }

@@ -809,7 +809,7 @@ button.icon:disabled {
   left: 50%;
   bottom: 80px;
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1375,11 +1375,8 @@ kbd {
   transform: rotate(180deg);
 }
 .select-list {
-  position: absolute;
-  z-index: 25;
-  left: 0;
-  right: 0;
-  top: calc(100% + 6px);
+  position: fixed;
+  z-index: 35;
   margin: 0;
   padding: 6px;
   list-style: none;
@@ -1509,6 +1506,197 @@ kbd {
 }
 @media (max-width: 600px) {
   .new-tag {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- covers without a picture: the name on the colour */
+.cover.text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 5px;
+  background-image: linear-gradient(135deg, rgb(255 255 255 / 10%), rgb(0 0 0 / 14%));
+}
+.cover-title {
+  color: #fff;
+  font-weight: 700;
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+.cover-edit .cover-title {
+  font-size: 15px;
+  -webkit-line-clamp: 6;
+}
+.cover-rule {
+  width: 60%;
+  height: 1px;
+  background: rgb(255 255 255 / 45%);
+}
+
+/* ---- ticks for choosing chapters */
+.tick {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 2px solid color-mix(in srgb, var(--muted) 60%, transparent);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+  transition: background 0.12s, border-color 0.12s;
+}
+.tick.on {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+/* ---- users */
+.list-title {
+  margin: 22px 0 8px;
+}
+.avatar.sm {
+  width: 32px;
+  height: 32px;
+  font-size: 14px;
+  flex: none;
+}
+.muted-avatar {
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  color: var(--muted);
+}
+.badge.role-admin {
+  background: var(--tint);
+  color: var(--brand-text);
+}
+.badge.role-editor {
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+}
+
+/* ---- analytics */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  min-height: 108px;
+  color: var(--ink);
+}
+.stat.link:hover {
+  text-decoration: none;
+  border-color: var(--brand-text);
+}
+.stat-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.stat-value {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1.1fr) 2fr auto;
+  gap: 10px;
+  align-items: center;
+  color: var(--ink);
+}
+a.bar-row:hover {
+  text-decoration: none;
+}
+a.bar-row:hover .bar-label {
+  color: var(--brand-text);
+}
+.bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.bar-track {
+  height: 10px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  overflow: hidden;
+}
+.bar {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--brand);
+  transition: width 0.4s ease-out;
+}
+.bar.alt {
+  background: var(--success);
+}
+.bar-value {
+  white-space: nowrap;
+}
+.recent {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+.recent li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.recent li:last-child {
+  border-bottom: 0;
+}
+.recent a {
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-box {
+  background: color-mix(in srgb, var(--muted) 8%, transparent);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+@media (max-width: 900px) {
+  .two-col {
     grid-template-columns: 1fr;
   }
 }
