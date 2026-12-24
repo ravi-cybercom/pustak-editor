@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { setLeaveGuard } from '../router';
 import { invalidate, useCached } from '../cache';
 import { keys, loaders } from '../loaders';
 import { canEdit, deleteGlossaryEntry, entryAliases, entryMode, GLOSSARY_TYPES, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
@@ -8,6 +9,8 @@ import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui'
 
 type Draft = { id?: string; type: GlossaryType; term: string; term_latin: string; aliases: string; body: string; allForms: boolean };
 const empty: Draft = { type: 'word', term: '', term_latin: '', aliases: '', body: '', allForms: true };
+/** Entries drawn at a time: a long dictionary opens and searches quickly. */
+const PAGE = 100;
 const typeLabel = (t: string) => GLOSSARY_TYPES.find((g) => g[0] === t)?.[1] ?? 'Other';
 
 /** The dictionary: words, people and places that a chapter word can open, and what Look up finds. */
@@ -25,18 +28,46 @@ export function DictionaryPage({ role }: { role: Role }) {
     return glossary.refresh();
   };
 
+  // each meaning is folded for searching once, at the first search, not again for every letter typed
+  const folded = useRef(new WeakMap<GlossaryEntry, string>());
+  const foldedBody = (e: GlossaryEntry) => {
+    let b = folded.current.get(e);
+    if (b === undefined) folded.current.set(e, (b = normalizeForSearch(e.body)));
+    return b;
+  };
+  const query = useDeferredValue(q);
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => setLimit(PAGE), [query, type]);
   const shown = useMemo(() => {
     if (!list) return [];
-    const n = normalizeForSearch(q);
-    return list.filter((e) => (type === 'all' || e.type === type) && (!n || e.search_keys.includes(n) || normalizeForSearch(e.body).includes(n) || (e.term_latin ?? '').toLowerCase().includes(q.trim().toLowerCase())));
-  }, [list, q, type]);
+    const n = normalizeForSearch(query);
+    const latin = query.trim().toLowerCase();
+    return list.filter((e) => (type === 'all' || e.type === type) && (!n || e.search_keys.includes(n) || (e.term_latin ?? '').toLowerCase().includes(latin) || foldedBody(e).includes(n)));
+  }, [list, query, type]);
+  const rows = useMemo(() => shown.slice(0, limit), [shown, limit]);
+  // readers can't change an entry: a click shows its whole meaning instead
+  const [reading, setReading] = useState<string | null>(null);
 
-  const open = (e?: GlossaryEntry) =>
-    setDraft(
-      e
-        ? { id: e.id, type: e.type, term: e.term, term_latin: e.term_latin ?? '', aliases: entryAliases(e).join(', '), body: e.body, allForms: entryMode(e) !== 'exact' }
-        : { ...empty, term: q.trim() },
-    );
+  /** The entry as it was opened, to know whether anything was typed. */
+  const [opened, setOpened] = useState('');
+  const open = (e?: GlossaryEntry) => {
+    const d: Draft = e
+      ? { id: e.id, type: e.type, term: e.term, term_latin: e.term_latin ?? '', aliases: entryAliases(e).join(', '), body: e.body, allForms: entryMode(e) !== 'exact' }
+      : { ...empty, term: q.trim() };
+    setOpened(JSON.stringify(d));
+    setDraft(d);
+  };
+  const typed = !!draft && JSON.stringify(draft) !== opened;
+  useEffect(() => {
+    setLeaveGuard(() => typed);
+    return () => setLeaveGuard(null);
+  }, [typed]);
+  /** Closes the entry; what was typed is not thrown away without asking. */
+  const close = async () => {
+    if (busy) return;
+    if (typed && !(await confirmDialog('Close without saving?', { body: 'What you typed in this entry is not saved yet.', ok: 'Close', danger: true }))) return;
+    setDraft(null);
+  };
 
   const save = async () => {
     if (!draft) return;
@@ -100,12 +131,12 @@ export function DictionaryPage({ role }: { role: Role }) {
         </p>
       ) : null}
       <div className="list">
-        {shown.map((e) => (
-          <button key={e.id} className="list-row" onClick={() => (editable ? open(e) : undefined)}>
+        {rows.map((e) => (
+          <button key={e.id} className="list-row" aria-expanded={editable ? undefined : reading === e.id} onClick={() => (editable ? open(e) : setReading(reading === e.id ? null : e.id))}>
             <span className="grow">
               <span className="gu strong">{e.term}</span>
               {e.term_latin ? <span className="muted small"> · {e.term_latin}</span> : null}
-              <span className="muted small clamp gu">{noteText(e.body)}</span>
+              <span className={`muted small gu ${reading === e.id ? 'whole' : 'clamp'}`}>{noteText(e.body)}</span>
             </span>
             {entryMode(e) === 'all' ? <span className="badge" title="Any word that begins with it">all forms</span> : null}
             <span className="badge">{typeLabel(e.type)}</span>
@@ -113,9 +144,14 @@ export function DictionaryPage({ role }: { role: Role }) {
           </button>
         ))}
       </div>
+      {shown.length > rows.length ? (
+        <button className="btn ghost more-rows" onClick={() => setLimit((n) => n + PAGE)}>
+          Show more ({(shown.length - rows.length).toLocaleString()})
+        </button>
+      ) : null}
 
       {draft ? (
-        <div className="backdrop" onMouseDown={(ev) => ev.target === ev.currentTarget && !busy && setDraft(null)}>
+        <div className="backdrop" onMouseDown={(ev) => ev.target === ev.currentTarget && close()}>
           <form
             className="dialog wide"
             role="dialog"
@@ -125,7 +161,12 @@ export function DictionaryPage({ role }: { role: Role }) {
               ev.preventDefault();
               save();
             }}
-            onKeyDown={(ev) => ev.key === 'Escape' && !busy && setDraft(null)}
+            onKeyDown={(ev) => {
+              if (ev.key !== 'Escape') return;
+              // the question that may open next listens for Escape too: this press is not its answer
+              ev.stopPropagation();
+              close();
+            }}
           >
             <h2>{draft.id ? 'Edit entry' : 'New entry'}</h2>
             <fieldset disabled={busy}>
@@ -191,7 +232,7 @@ export function DictionaryPage({ role }: { role: Role }) {
                 <span />
               )}
               <span className="row gap">
-                <button type="button" className="btn ghost" onClick={() => setDraft(null)} disabled={busy}>
+                <button type="button" className="btn ghost" onClick={close} disabled={busy}>
                   Cancel
                 </button>
                 <button className="btn primary" disabled={busy || !draft.term.trim()}>

@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { countWords } from './chapterParser';
 import { noteText } from './noteImages';
 import { normalizeForSearch } from './phonetic';
+import { applyCorrection } from './suggestedEdit';
 import { aliasesWithMode, modeOfAliases, realAliases, type GlossaryMode } from './glossaryMatch';
 
 export type Role = 'admin' | 'editor' | 'viewer' | null;
@@ -62,11 +63,14 @@ const fail = (e: { message?: string } | null) => {
 
 export const canEdit = (r: Role) => r === 'admin' || r === 'editor';
 
+/** The server answers "none" for someone who signed up but was not approved. */
+const asRole = (v: unknown): Role => (v === 'admin' || v === 'editor' || v === 'viewer' ? v : null);
+
 const ROLE_KEY = 'pustak-editor-role';
 export function cachedRole(email: string): Role | undefined {
   try {
     const v = JSON.parse(localStorage.getItem(ROLE_KEY) ?? 'null') as { email: string; role: Role } | null;
-    return v && v.email === email ? v.role : undefined;
+    return v && v.email === email ? asRole(v.role) : undefined;
   } catch {
     return undefined;
   }
@@ -75,13 +79,20 @@ export function rememberRole(email: string, role: Role) {
   localStorage.setItem(ROLE_KEY, JSON.stringify({ email, role }));
 }
 
+export function forgetRole() {
+  localStorage.removeItem(ROLE_KEY);
+}
+
+/** This account's role; null when it has none. Throws when the cloud can't be asked, which is not the same thing. */
 export async function myRole(): Promise<Role> {
   const rpc = await supabase.rpc('my_role');
-  if (!rpc.error) return (rpc.data as Role) ?? null;
-  const email = (await supabase.auth.getUser()).data.user?.email?.toLowerCase();
-  if (!email) return null;
-  const { data } = await supabase.from('user_roles').select('role').eq('email', email).maybeSingle();
-  return (data?.role as Role) ?? null;
+  if (!rpc.error) return asRole(rpc.data);
+  if (rpc.error.code !== 'PGRST202') fail(rpc.error);
+  const { data: me, error: e1 } = await supabase.auth.getUser();
+  fail(e1);
+  const { data, error } = await supabase.from('user_roles').select('role').eq('email', me.user?.email?.toLowerCase() ?? '').maybeSingle();
+  fail(error);
+  return asRole(data?.role);
 }
 
 const BOOK_COLS =
@@ -99,9 +110,13 @@ export function probeDrafts(): Promise<boolean> {
     if (missingColumn(error)) {
       draftsReady = false;
       HEAD_COLS = HEAD_BASE;
-    }
+    } else fail(error);
     return draftsReady;
-  })();
+  })().catch((e) => {
+    // no answer is not an answer: ask again next time
+    probed = null;
+    throw e;
+  });
   return probed;
 }
 /** Runs a chapter read; before the v1.5 server update it reads again without the draft column. */
@@ -124,11 +139,26 @@ export async function listBooks(deleted = false): Promise<Book[]> {
   return (data ?? []) as Book[];
 }
 
-/**
- * Chapters per book (not deleted). One small count request per book, all at once, instead of
- * reading every chapter row: quick however many chapters there are.
- */
-export async function chapterCounts(bookIds: string[]): Promise<Map<string, number>> {
+/** The books on the shelf with how many chapters each has, in one request. */
+export async function listShelf(): Promise<{ books: Book[]; counts: [string, number][] }> {
+  const { data, error } = await supabase
+    .from('books')
+    .select(`${BOOK_COLS}, chapters(count)`)
+    .is('deleted_at', null)
+    .is('chapters.deleted_at', null)
+    .order('sort_order')
+    .order('title');
+  if (error) {
+    // a server that can't count inside the list: the list first, then one count per book
+    const books = await listBooks();
+    return { books, counts: [...(await chapterCounts(books.map((b) => b.id)))] };
+  }
+  const rows = (data ?? []) as unknown as (Book & { chapters: { count: number }[] })[];
+  return { books: rows.map(({ chapters: _c, ...b }) => b), counts: rows.map((r) => [r.id, r.chapters[0]?.count ?? 0]) };
+}
+
+/** Chapters per book (not deleted), with one small count request per book. */
+async function chapterCounts(bookIds: string[]): Promise<Map<string, number>> {
   const m = new Map<string, number>();
   await Promise.all(
     bookIds.map(async (id) => {
@@ -160,8 +190,16 @@ export async function listPublishers(): Promise<Publisher[]> {
 }
 
 export async function listChapters(bookId: string): Promise<ChapterHead[]> {
-  const data = await readChapters((cols) => supabase.from('chapters').select(cols).eq('book_id', bookId).is('deleted_at', null).order('number'));
-  return (data ?? []) as unknown as ChapterHead[];
+  const out: ChapterHead[] = [];
+  // the server sends at most 1000 rows at a time; the id settles the order of chapters that share a number
+  for (let from = 0; ; from += 1000) {
+    const data = await readChapters((cols) =>
+      supabase.from('chapters').select(cols).eq('book_id', bookId).is('deleted_at', null).order('number').order('id').range(from, from + 999),
+    );
+    const rows = (data ?? []) as unknown as ChapterHead[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
 }
 
 export async function getChapter(id: string): Promise<Chapter | null> {
@@ -174,7 +212,7 @@ export async function listChapterBodies(bookId: string): Promise<Chapter[]> {
   const out: Chapter[] = [];
   for (let from = 0; ; from += 200) {
     const data = await readChapters((cols) =>
-      supabase.from('chapters').select(`${cols}, body, deleted_at`).eq('book_id', bookId).is('deleted_at', null).order('number').range(from, from + 199),
+      supabase.from('chapters').select(`${cols}, body, deleted_at`).eq('book_id', bookId).is('deleted_at', null).order('number').order('id').range(from, from + 199),
     );
     const rows = (data ?? []) as unknown as Chapter[];
     out.push(...rows);
@@ -278,14 +316,25 @@ export async function deleteChapter(id: string) {
   if (!data?.length) throw new Error('This account is not allowed to delete chapters.');
 }
 
+/** Brings a deleted chapter back as it was. */
+export async function restoreChapter(id: string) {
+  const { data, error } = await supabase.from('chapters').update({ deleted_at: null, updated_at: Date.now() }).eq('id', id).select('id');
+  fail(error);
+  if (!data?.length) throw new Error('This account is not allowed to change chapters.');
+}
+
 /** Gives the chapters the numbers 1..N in the order given, changing only those that moved. */
 export async function renumber(ordered: ChapterHead[]) {
   const t = Date.now();
   const moved = ordered.map((c, i) => ({ c, n: i + 1 })).filter(({ c, n }) => c.number !== n);
-  for (const { c, n } of moved) {
-    const { data, error } = await supabase.from('chapters').update({ number: n, updated_at: t }).eq('id', c.id).select('id');
-    fail(error);
-    if (!data?.length) throw new Error('This account is not allowed to change chapters.');
+  for (let i = 0; i < moved.length; i += 8) {
+    await Promise.all(
+      moved.slice(i, i + 8).map(async ({ c, n }) => {
+        const { data, error } = await supabase.from('chapters').update({ number: n, updated_at: t }).eq('id', c.id).select('id');
+        fail(error);
+        if (!data?.length) throw new Error('This account is not allowed to change chapters.');
+      }),
+    );
   }
 }
 
@@ -327,16 +376,19 @@ function friendly(e: { message?: string; code?: string } | null, dup: string) {
 }
 const clean = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ');
 
-/** Reads every row of a table (in pages of 1000), not deleted, ordered. */
+/** Reads every row of a table (in pages of 1000), not deleted, ordered; the id settles ties, so no row is missed or read twice. */
 async function readAll<T>(table: string, cols: string, order: string): Promise<T[]> {
-  const out: T[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from(table).select(cols).is('deleted_at', null).order(order).range(from, from + 999);
-    fail(error);
-    out.push(...((data ?? []) as T[]));
-    if (!data || data.length < 1000) break;
-  }
-  return out;
+  const page = async (from: number, count?: 'exact') => {
+    const r = await supabase.from(table).select(cols, { count }).is('deleted_at', null).order(order).order('id').range(from, from + 999);
+    fail(r.error);
+    return { rows: (r.data ?? []) as T[], total: r.count ?? 0 };
+  };
+  // the first page says how many rows there are; the others then come side by side
+  const first = await page(0, 'exact');
+  const starts: number[] = [];
+  for (let from = 1000; from < first.total; from += 1000) starts.push(from);
+  const rest = await Promise.all(starts.map((from) => page(from)));
+  return [first, ...rest].flatMap((p) => p.rows);
 }
 
 // ---- dictionary (the glossary: words, people, places... that a chapter word can open)
@@ -419,7 +471,10 @@ export async function saveGlossaryEntry(input: {
       .from('dictionary')
       .upsert({ id, word: term, normalized: normalizeForSearch(term), meaning: noteText(body) || body, updated_at: t, deleted_at: null });
     fail(e2);
-  } else await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+  } else {
+    const { error: e2 } = await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+    fail(e2);
+  }
   return id;
 }
 
@@ -427,7 +482,8 @@ export async function deleteGlossaryEntry(id: string) {
   const t = Date.now();
   const { error } = await supabase.from('glossary').update({ deleted_at: t, updated_at: t }).eq('id', id);
   fail(error);
-  await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+  const { error: e2 } = await supabase.from('dictionary').update({ deleted_at: t, updated_at: t }).eq('id', id).is('deleted_at', null);
+  fail(e2);
 }
 
 // ---- tags
@@ -443,16 +499,30 @@ export interface Tag {
   sort_order: number;
 }
 
-/** Categories and tags; with `usage`, also how many chapters use each tag (reads every tag link). */
+/** Categories and tags; with `usage`, also how many chapters use each tag. */
 export async function listTagData(usage = true): Promise<{ categories: TagCategory[]; tags: Tag[]; usage: Map<string, number> }> {
-  const [categories, tags, uses] = await Promise.all([
+  const [categories, tags, counts] = await Promise.all([
     readAll<TagCategory>('tag_categories', 'id, name, sort_order', 'sort_order'),
     readAll<Tag>('tags', 'id, category_id, name, sort_order', 'name'),
-    usage ? readAll<{ tag_id: string }>('chapter_tags', 'tag_id', 'tag_id') : Promise.resolve([] as { tag_id: string }[]),
+    usage ? tagUsage() : Promise.resolve(new Map<string, number>()),
   ]);
-  const counts = new Map<string, number>();
-  uses.forEach((u) => counts.set(u.tag_id, (counts.get(u.tag_id) ?? 0) + 1));
   return { categories, tags, usage: counts };
+}
+
+/** How many chapters use each tag, counted by the server. */
+async function tagUsage(): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from('tags').select('id, chapter_tags(count)').is('deleted_at', null).is('chapter_tags.deleted_at', null).order('id').range(from, from + 999);
+    if (error) break;
+    const rows = data as unknown as { id: string; chapter_tags: { count: number }[] }[];
+    rows.forEach((r) => counts.set(r.id, r.chapter_tags[0]?.count ?? 0));
+    if (rows.length < 1000) return counts;
+  }
+  // a server that can't count inside the list: read every link
+  counts.clear();
+  (await readAll<{ tag_id: string }>('chapter_tags', 'tag_id', 'tag_id')).forEach((u) => counts.set(u.tag_id, (counts.get(u.tag_id) ?? 0) + 1));
+  return counts;
 }
 
 export async function saveCategory(c: { id?: string; name: string; sort_order?: number }) {
@@ -622,7 +692,7 @@ export async function reviewSuggestion(id: string, status: Suggestion['status'],
   const email = (await supabase.auth.getUser()).data.user?.email ?? null;
   const { error } = await supabase
     .from('suggested_edits')
-    .update({ status, review_note: note.trim() || null, reviewed_by: email, reviewed_at: status === 'pending' ? null : new Date().toISOString() })
+    .update({ status, review_note: note.trim() || null, reviewed_by: status === 'pending' ? null : email, reviewed_at: status === 'pending' ? null : new Date().toISOString() })
     .eq('id', id);
   fail(error);
 }
@@ -636,10 +706,10 @@ export async function deleteSuggestion(id: string) {
 export async function applySuggestion(s: Suggestion): Promise<'applied' | 'not-found' | 'no-chapter'> {
   const ch = await getChapter(s.chapter_id);
   if (!ch || ch.deleted_at) return 'no-chapter';
-  const at = ch.body.indexOf(s.original);
-  if (at < 0) return 'not-found';
+  const body = applyCorrection(ch.body, s.block_index, s.original, s.suggestion);
+  if (body === null) return 'not-found';
   const { word_count: _w, updated_at, deleted_at: _d, ...rest } = ch;
-  await saveChapter({ ...rest, body: ch.body.slice(0, at) + s.suggestion + ch.body.slice(at + s.original.length) }, updated_at);
+  await saveChapter({ ...rest, body }, updated_at);
   return 'applied';
 }
 
@@ -655,21 +725,34 @@ export interface ImportedBook {
   author?: string;
   series?: string;
   description?: string;
-  chapters: { title: string; title_gu?: string; section?: string; label?: string; body: string }[];
+  chapters: { title: string; title_gu?: string; section?: string; label?: string; body: string; draft?: boolean }[];
 }
 
 /** Same format as the app: "# " starts a chapter, "## " stays a heading, a first line "Title: ..." names the book. */
 export function parseBookText(text: string, fileName: string): ImportedBook {
   if (/\.json$/i.test(fileName)) {
-    const raw = JSON.parse(text);
-    if (!raw.title || !Array.isArray(raw.chapters)) throw new Error('The JSON file needs "title" and "chapters".');
+    let raw;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error('This file is not valid JSON, so it cannot be read.');
+    }
+    // whatever the file holds, only text goes on from here: a number or a missing title must not stop an import halfway
+    const str = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : undefined);
+    const title = str(raw?.title) || str(raw?.titleGu ?? raw?.title_gu);
+    if (!title || !Array.isArray(raw.chapters)) throw new Error('The JSON file needs "title" and "chapters".');
     return {
-      title: raw.title,
-      title_gu: raw.titleGu ?? raw.title_gu,
-      author: raw.author,
-      series: raw.series,
-      description: raw.description,
-      chapters: raw.chapters.map((c: Record<string, string>) => ({ title: c.title, title_gu: c.titleGu ?? c.title_gu, section: c.section, label: c.label, body: c.body ?? '' })),
+      title,
+      title_gu: str(raw.titleGu ?? raw.title_gu),
+      author: str(raw.author),
+      series: str(raw.series),
+      description: str(raw.description),
+      chapters: raw.chapters
+        .filter((c: unknown) => !!c && typeof c === 'object')
+        .map((c: Record<string, unknown>, i: number) => {
+          const gu = str(c.titleGu ?? c.title_gu);
+          return { title: str(c.title)?.trim() || gu?.trim() || `Chapter ${i + 1}`, title_gu: gu, section: str(c.section), label: str(c.label), body: str(c.body) ?? '', draft: c.draft === true };
+        }),
     };
   }
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
@@ -682,6 +765,8 @@ export function parseBookText(text: string, fileName: string): ImportedBook {
       if (cur) chapters.push({ title: cur.title, body: cur.body.join('\n').trim() });
       cur = { title: l.replace(/^#\s+/, '').trim(), body: [] };
     } else {
+      // empty lines above the first chapter are not a chapter
+      if (!cur && !l.trim()) continue;
       if (!cur) cur = { title: 'Chapter 1', body: [] };
       cur.body.push(l);
     }
@@ -710,7 +795,7 @@ export async function importBook(b: ImportedBook, onProgress?: (done: number, to
     word_count: countWords(c.body),
     updated_at: t,
     deleted_at: null,
-    ...(draftsReady ? { published: drafts ? 0 : 1 } : {}),
+    ...(draftsReady ? { published: drafts || c.draft ? 0 : 1 } : {}),
   }));
   // sent in parts of at most 20 chapters or about 400 KB, so long chapters never make one request too big
   let done = 0;
@@ -801,72 +886,48 @@ export async function deleteUserAccount(email: string) {
 export interface Analytics {
   books: { total: number; hidden: number; deleted: number };
   chapters: number;
-  words: number;
-  perBook: { id: string; title: string; chapters: number; words: number; updated: number }[];
+  perBook: { id: string; title: string; chapters: number }[];
   tags: { total: number; categories: number; top: { name: string; n: number }[]; chaptersTagged: number };
   dictionary: { total: number; byType: Record<string, number> };
   names: { groups: number; aliases: number };
-  suggestions: { pending: number; accepted: number; rejected: number; topChapters: { title: string; n: number }[] } | null;
+  suggestions: { pending: number; accepted: number; rejected: number } | null;
   users: { roles: Record<string, number>; accounts: number; waiting: number; active7: number; active30: number; neverSignedIn: number } | null;
-  recent: { kind: 'book' | 'chapter'; title: string; at: number; bookId: string; chapterId?: string }[];
 }
 
-export async function loadAnalytics(admin: boolean): Promise<Analytics> {
-  const [books, deleted, heads, tagData, glossary, names] = await Promise.all([
-    listBooks(),
-    listBooks(true),
-    readAll<{ id: string; book_id: string; title: string; title_gu: string | null; word_count: number; updated_at: number }>(
-      'chapters',
-      'id, book_id, title, title_gu, word_count, updated_at',
-      'updated_at',
-    ),
+/** How many rows a query finds, without reading them. */
+async function countOf(q: PromiseLike<{ count: number | null; error: { message?: string } | null }>): Promise<number> {
+  const { count, error } = await q;
+  fail(error);
+  return count ?? 0;
+}
+
+/** Counts only: no chapter text, meanings or titles are read for it. */
+export async function loadAnalytics(admin: boolean, shelf: { books: Book[]; counts: [string, number][] }): Promise<Analytics> {
+  const { books } = shelf;
+  const suggestionCount = (status: Suggestion['status']) => countOf(supabase.from('suggested_edits').select('id', { count: 'exact', head: true }).eq('status', status));
+  const [deleted, tagData, links, words, names, suggestions, people] = await Promise.all([
+    countOf(supabase.from('books').select('id', { count: 'exact', head: true }).not('deleted_at', 'is', null)),
     listTagData(),
-    listGlossary(),
+    readAll<{ chapter_id: string }>('chapter_tags', 'chapter_id', 'id'),
+    readAll<{ type: string }>('glossary', 'type', 'id'),
     admin ? listNameGroups() : Promise.resolve([] as NameGroup[]),
+    admin ? Promise.all([suggestionCount('pending'), suggestionCount('accepted'), suggestionCount('rejected')]) : null,
+    admin ? Promise.all([listUserRoles(), listAccounts().catch(() => [] as Account[])]) : null,
   ]);
-  const live = new Set(books.map((b) => b.id));
-  const ch = heads.filter((c) => live.has(c.book_id));
-  const perBook = books
-    .map((b) => {
-      const mine = ch.filter((c) => c.book_id === b.id);
-      return {
-        id: b.id,
-        title: b.title_gu || b.title,
-        chapters: mine.length,
-        words: mine.reduce((n, c) => n + (c.word_count || 0), 0),
-        updated: Math.max(Number(b.updated_at), ...mine.map((c) => Number(c.updated_at))),
-      };
-    })
-    .sort((a, b) => b.words - a.words);
+  const chapters = new Map(shelf.counts);
+  const perBook = books.map((b) => ({ id: b.id, title: b.title_gu || b.title, chapters: chapters.get(b.id) ?? 0 }));
   const byName = new Map(tagData.tags.map((t) => [t.id, t.name]));
   const top = [...tagData.usage.entries()]
-    .filter(([id]) => byName.has(id))
+    .filter(([id, n]) => n && byName.has(id))
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([id, n]) => ({ name: byName.get(id)!, n }));
-  const tagged = await readAll<{ chapter_id: string }>('chapter_tags', 'chapter_id', 'chapter_id');
   const byType: Record<string, number> = {};
-  glossary.forEach((g) => (byType[g.type] = (byType[g.type] ?? 0) + 1));
-  const bookTitle = new Map(books.map((b) => [b.id, b.title_gu || b.title]));
-  const recent = [
-    ...books.map((b) => ({ kind: 'book' as const, title: b.title_gu || b.title, at: Number(b.updated_at), bookId: b.id })),
-    ...ch.map((c) => ({ kind: 'chapter' as const, title: `${bookTitle.get(c.book_id)} › ${c.title_gu || c.title}`, at: Number(c.updated_at), bookId: c.book_id, chapterId: c.id })),
-  ]
-    .sort((a, b) => b.at - a.at)
-    .slice(0, 12);
+  words.forEach((g) => (byType[g.type] = (byType[g.type] ?? 0) + 1));
 
-  let suggestions: Analytics['suggestions'] = null;
   let users: Analytics['users'] = null;
-  if (admin) {
-    const [sugg, roles, accounts] = await Promise.all([listSuggestions('all'), listUserRoles(), listAccounts().catch(() => [] as Account[])]);
-    const counts = new Map<string, number>();
-    sugg.forEach((s) => counts.set(`${s.book_title ?? ''} › ${s.chapter_title ?? ''}`, (counts.get(`${s.book_title ?? ''} › ${s.chapter_title ?? ''}`) ?? 0) + 1));
-    suggestions = {
-      pending: sugg.filter((s) => s.status === 'pending').length,
-      accepted: sugg.filter((s) => s.status === 'accepted').length,
-      rejected: sugg.filter((s) => s.status === 'rejected').length,
-      topChapters: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([title, n]) => ({ title, n })),
-    };
+  if (people) {
+    const [roles, accounts] = people;
     const roleCount: Record<string, number> = {};
     roles.forEach((r) => (roleCount[r.role] = (roleCount[r.role] ?? 0) + 1));
     const withRole = new Set(roles.map((r) => r.email));
@@ -875,23 +936,21 @@ export async function loadAnalytics(admin: boolean): Promise<Analytics> {
     users = {
       roles: roleCount,
       accounts: accounts.length,
-      waiting: accounts.filter((a) => !withRole.has(a.email)).length,
+      waiting: accounts.filter((a) => a.email && !withRole.has(a.email)).length,
       active7: accounts.filter((a) => seen(a, 7)).length,
       active30: accounts.filter((a) => seen(a, 30)).length,
       neverSignedIn: roles.filter((r) => !accounts.some((a) => a.email === r.email)).length,
     };
   }
   return {
-    books: { total: books.length, hidden: books.filter((b) => !b.published).length, deleted: deleted.length },
-    chapters: ch.length,
-    words: ch.reduce((n, c) => n + (c.word_count || 0), 0),
+    books: { total: books.length, hidden: books.filter((b) => !b.published).length, deleted },
+    chapters: perBook.reduce((n, b) => n + b.chapters, 0),
     perBook,
-    tags: { total: tagData.tags.length, categories: tagData.categories.length, top, chaptersTagged: new Set(tagged.map((t) => t.chapter_id)).size },
-    dictionary: { total: glossary.length, byType },
+    tags: { total: tagData.tags.length, categories: tagData.categories.length, top, chaptersTagged: new Set(links.map((t) => t.chapter_id)).size },
+    dictionary: { total: words.length, byType },
     names: { groups: names.length, aliases: names.reduce((n, g) => n + g.aliases.length, 0) },
-    suggestions,
+    suggestions: suggestions && { pending: suggestions[0], accepted: suggestions[1], rejected: suggestions[2] },
     users,
-    recent,
   };
 }
 
@@ -918,7 +977,7 @@ export async function findInChapters(find: string, bookId: string | null): Promi
   const found = new Map<string, FoundChapter>();
   await Promise.all(
     (['body', 'title', 'title_gu'] as const).map(async (col) => {
-      for (let from = 0; from < 5000; from += 500) {
+      for (let from = 0; ; from += 500) {
         let q = supabase.from('chapters').select(cols).is('deleted_at', null).ilike(col, like);
         if (bookId) q = q.eq('book_id', bookId);
         const { data, error } = await q.order('id').range(from, from + 499);

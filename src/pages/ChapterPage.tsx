@@ -1,10 +1,11 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   canEdit,
   chapterTagIds,
   ConflictError,
   deleteChapter,
   draftsReady,
+  restoreChapter,
   saveChapter,
   setChapterTags,
   uploadChapterImage,
@@ -21,7 +22,7 @@ import { buildGlossaryIndex, modeOfAliases, realAliases, type GlossaryIndex } fr
 import { go, setLeaveGuard } from '../router';
 import { invalidate, setCached, useCached } from '../cache';
 import { keys, loadChapterPage, loadTags, loaders } from '../loaders';
-import { confirmDialog, errorText, Field, toast } from '../ui';
+import { confirmDialog, errorText, Field, NumberInput, takeFile, toast } from '../ui';
 
 const HELP = [
   ['## Heading', 'a heading'],
@@ -47,7 +48,10 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   const [glossary, setGlossary] = useState<Map<string, { term: string; body: string }> | undefined>(undefined);
   const [gIndex, setGIndex] = useState<GlossaryIndex | undefined>(undefined);
   const [tagData, setTagData] = useState<{ categories: TagCategory[]; tags: Tag[] } | null>(null);
-  const [tagIds, setTagIds] = useState<string[]>([]);
+  // null until the chapter's tags are known: saving before that would take them all off
+  const [tagIds, setTagIds] = useState<string[] | null>(null);
+  const [tagError, setTagError] = useState(false);
+  const [tagAsk, setTagAsk] = useState(0);
   const [savedTags, setSavedTags] = useState('');
   // dictionary entries for the preview, and the tag list: both shared with their own pages
   const glossaryList = useCached(keys.glossary, loaders.glossary);
@@ -69,13 +73,19 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     if (tagList.data) setTagData(tagList.data);
   }, [tagList.data]);
   useEffect(() => {
+    let alive = true;
+    setTagError(false);
     chapterTagIds(chapterId)
       .then((ids) => {
+        if (!alive) return;
         setTagIds(ids);
         setSavedTags([...ids].sort().join(','));
       })
-      .catch(() => {});
-  }, [chapterId]);
+      .catch(() => alive && setTagError(true));
+    return () => {
+      alive = false;
+    };
+  }, [chapterId, tagAsk]);
 
   // the chapter opens with what it had (or what pointing at it loaded), then refreshes
   const page = useCached(keys.chapter(chapterId), () => loadChapterPage(bookId, chapterId));
@@ -84,6 +94,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     if (page.error && !page.data) setError(page.error);
     const d = page.data;
     if (!d) return;
+    setError('');
     const { chapter: c, book: b, siblings: all } = d;
     setBookTitle(b?.title_gu || b?.title || 'Book');
     // a newer copy never replaces text being typed; the save's own check catches a clash
@@ -98,9 +109,10 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page.data, page.error]);
 
-  const tagsDirty = [...tagIds].sort().join(',') !== savedTags;
-  const dirty = (!!form && JSON.stringify(form) !== saved) || tagsDirty;
-  editingRef.current = !!form && JSON.stringify(form) !== saved;
+  const tagsDirty = !!tagIds && [...tagIds].sort().join(',') !== savedTags;
+  const formDirty = useMemo(() => !!form && JSON.stringify(form) !== saved, [form, saved]);
+  const dirty = formDirty || tagsDirty;
+  editingRef.current = formDirty;
   useEffect(() => {
     setLeaveGuard(() => dirty);
     return () => setLeaveGuard(null);
@@ -126,9 +138,46 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
   }, []);
 
   const body = useDeferredValue(form?.body ?? '');
+  const words = useMemo(() => countWords(body), [body]);
   if (error) return <p className="error">{error}</p>;
   if (!form) return <div className="muted">Loading…</div>;
   if (isNew && !editable) return <p className="muted">This chapter was not found.</p>;
+
+  if (page.data?.chapter?.deleted_at) {
+    const bookGone = !page.data.book || !!page.data.book.deleted_at;
+    const restore = async () => {
+      setBusy(true);
+      try {
+        await restoreChapter(chapterId);
+        invalidate(keys.book(bookId), keys.shelf, 'analytics:');
+        await page.refresh();
+        toast('Chapter restored');
+      } catch (e) {
+        toast(errorText(e), 'error');
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <section className="card">
+        <h1>This chapter was deleted</h1>
+        <p className="muted">
+          <span className="gu">{form.title_gu || form.title}</span>
+          {bookGone ? ' · its book is in the recycle bin too, so restore the book first.' : ''}
+        </p>
+        <div className="row gap">
+          <a className="btn secondary" href={bookGone ? '#/' : `#/book/${bookId}`}>
+            {bookGone ? 'Back to books' : 'Back to the book'}
+          </a>
+          {editable && !bookGone ? (
+            <button className="btn primary" onClick={restore} disabled={busy}>
+              Restore chapter
+            </button>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
 
   const set = (p: Partial<ChapterInput>) => setForm((f) => (f ? { ...f, ...p } : f));
 
@@ -149,12 +198,14 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
         }));
         invalidate(keys.book(bookId), keys.shelf, 'analytics:');
       }
-      setForm(row);
+      // what was typed while it was saving stays, and counts as not saved yet
+      setForm((now) => (now === f ? row : now));
       setSaved(JSON.stringify(row));
-      if ([...tagIdsRef.current].sort().join(',') !== savedTagsRef.current) {
-        await setChapterTags(row.id, row.book_id, tagIdsRef.current);
+      const tags = tagIdsRef.current;
+      if (tags && [...tags].sort().join(',') !== savedTagsRef.current) {
+        await setChapterTags(row.id, row.book_id, tags);
         invalidate(keys.tagUsage, 'analytics:');
-        setSavedTags([...tagIdsRef.current].sort().join(','));
+        setSavedTags([...tags].sort().join(','));
       }
       setIsNew(false);
       toast('Chapter saved');
@@ -180,6 +231,11 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     if (!(await confirmDialog(`Delete chapter ${form.number}, “${form.title_gu || form.title}”?`, { body: 'Readers stop seeing it after their next update.', ok: 'Delete chapter', danger: true }))) return;
     try {
       await deleteChapter(form.id);
+      setCached<Awaited<ReturnType<typeof loadChapterPage>>>(keys.chapter(form.id), (old) => ({
+        book: old?.book ?? null,
+        siblings: old?.siblings ?? [],
+        chapter: old?.chapter ? { ...old.chapter, deleted_at: Date.now() } : null,
+      }));
       invalidate(keys.book(bookId), keys.chapter(form.id), keys.shelf, 'analytics:');
       setLeaveGuard(null);
       toast('Chapter deleted');
@@ -249,7 +305,9 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     setBusy(true);
     try {
       const link = await uploadChapterImage(file);
-      wrap(`\n![`, `](${link})\n`, 'caption');
+      // the text box is not there when the view was switched to Preview meanwhile: then it goes at the end
+      if (area.current) wrap(`\n![`, `](${link})\n`, 'caption');
+      else setForm((now) => (now ? { ...now, body: `${now.body}\n\n![caption](${link})\n` } : now));
       toast('Picture added');
     } catch (e) {
       toast(errorText(e), 'error');
@@ -258,7 +316,6 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     }
   };
 
-  const words = countWords(body);
   return (
     <>
       <nav className="crumbs">
@@ -266,10 +323,10 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
         <span>{form.title_gu || form.title || 'New chapter'}</span>
       </nav>
       <section className="card">
-        <fieldset disabled={!editable || busy}>
+        <fieldset disabled={!editable}>
           <div className="chapter-fields">
             <Field label="Number">
-              <input type="number" min={1} value={form.number} onChange={(e) => set({ number: Math.max(1, Number(e.target.value) || 1) })} />
+              <NumberInput min={1} value={form.number} onChange={(n) => set({ number: n })} />
             </Field>
             <Field label="Title (Gujarati)">
               <input className="gu" value={form.title_gu ?? ''} onChange={(e) => set({ title_gu: e.target.value })} />
@@ -294,7 +351,15 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             </label>
           ) : null}
         </fieldset>
-        {tagData ? (
+        {tagError ? (
+          <p className="muted small">
+            This chapter's tags could not be loaded.{' '}
+            <button className="btn ghost sm" onClick={() => setTagAsk((n) => n + 1)}>
+              Try again
+            </button>
+          </p>
+        ) : null}
+        {tagData && tagIds ? (
           <div className="field">
             <span className="field-label">Tags</span>
             <TagPicker
@@ -313,7 +378,9 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
       </section>
 
       <div className="editor-bar">
-        {editable ? (
+        {editable && view === 'preview' ? (
+          <span className="muted small">Choose Text or Side by side to change the chapter.</span>
+        ) : editable ? (
           <div className="tools" role="toolbar" aria-label="Formatting">
             <button title="Bold" onClick={() => wrap('**', '**', 'bold text')}>
               <b>B</b>
@@ -335,7 +402,7 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
             </button>
             <label className="toolbtn" title="Add a picture">
               Picture
-              <input type="file" accept="image/*" hidden onChange={(e) => addPicture(e.target.files?.[0])} />
+              <input type="file" accept="image/*" hidden onChange={(e) => addPicture(takeFile(e))} />
             </label>
           </div>
         ) : (

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { importBook, probeDrafts, parseBookText, type ImportedBook } from '../api';
-import { go } from '../router';
+import { go, setLeaveGuard } from '../router';
 import { invalidate } from '../cache';
 import { keys } from '../loaders';
-import { errorText, Field, toast } from '../ui';
+import { errorText, Field, takeFile, toast } from '../ui';
 
 /** Makes a new book from a .txt, .md or .json file: "# " starts each chapter. */
 export function ImportPage() {
@@ -35,14 +35,18 @@ export function ImportPage() {
   const start = async () => {
     if (!book) return;
     setBusy({ done: 0, total: book.chapters.length });
+    // leaving now would leave half a book behind: ask first
+    setLeaveGuard(() => true);
     try {
       const id = await importBook(book, (done, total) => setBusy({ done, total }), asDrafts);
       invalidate(keys.shelf, 'analytics:');
-      toast(`Imported ${book.chapters.length} chapters`);
+      toast(`Imported ${book.chapters.length} ${book.chapters.length === 1 ? 'chapter' : 'chapters'}`);
+      setLeaveGuard(null);
       go(`/book/${id}`);
     } catch (e) {
       // the book may already hold the chapters that went up before the failure
       toast(`${errorText(e)} Part of the book may already be saved; check Books before importing again.`, 'error');
+      setLeaveGuard(null);
       setBusy(null);
     }
   };
@@ -68,7 +72,7 @@ export function ImportPage() {
           read(e.dataTransfer.files[0]);
         }}
       >
-        <input type="file" accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json" hidden onChange={(e) => read(e.target.files?.[0])} />
+        <input type="file" accept=".txt,.md,.markdown,.json,text/plain,text/markdown,application/json" hidden onChange={(e) => read(takeFile(e))} />
         <strong>{fileName || 'Choose a file or drop it here'}</strong>
         <span className="muted small">
           A first line <code>Title: Book name</code> names the book. Each <code># Chapter name</code> line starts a chapter; <code>## </code> inside a chapter stays a heading.
@@ -95,7 +99,7 @@ export function ImportPage() {
               </Field>
             </div>
           </fieldset>
-          <h2 className="mt">{book.chapters.length} chapters found</h2>
+          <h2 className="mt">{book.chapters.length} {book.chapters.length === 1 ? 'chapter' : 'chapters'} found</h2>
           <ol className="import-list">
             {book.chapters.slice(0, 200).map((c, i) => (
               <li key={i}>

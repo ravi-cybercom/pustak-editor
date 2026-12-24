@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   canEdit,
   ConflictError,
@@ -19,8 +19,8 @@ import {
 } from '../api';
 import { go, setLeaveGuard } from '../router';
 import { invalidate, setCached, useCached } from '../cache';
-import { keys, loadBookPage, preload } from '../loaders';
-import { confirmDialog, COVER_COLORS, Cover, errorText, Field, FieldBox, Select, toast } from '../ui';
+import { ahead, keys, loadBookPage, preload } from '../loaders';
+import { confirmDialog, COVER_COLORS, Cover, errorText, Field, FieldBox, NumberInput, Select, takeFile, toast } from '../ui';
 import { checkBook, download, exportBook, type ExportFormat, type Finding } from '../bookTools';
 
 const blank = (id: string): BookInput => ({
@@ -56,9 +56,11 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   const [toolBusy, setToolBusy] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [hideAssigned, setHideAssigned] = useState(false);
-  const [lastPick, setLastPick] = useState<number | null>(null);
+  const [lastPick, setLastPick] = useState<string | null>(null);
   const [sectionAsk, setSectionAsk] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  // many chapters are being changed at once
+  const [many, setMany] = useState(false);
   const movingRef = useRef(false);
   movingRef.current = moving;
 
@@ -72,6 +74,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     if (page.error && !page.data) setError(page.error);
     const d = page.data;
     if (!d) return;
+    setError('');
     const editing = !!formRef.current && JSON.stringify(formRef.current) !== savedRef.current;
     // a newer copy never replaces what is being typed; the save's own check catches a clash
     if (!editing) {
@@ -101,9 +104,37 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     return () => setLeaveGuard(null);
   }, [dirty]);
 
+  const f = filter.trim().toLowerCase();
+  const shownChapters = useMemo(
+    () => (chapters ?? []).filter((c) => (!f || [c.title, c.title_gu, c.label, c.section].some((s) => s?.toLowerCase().includes(f))) && !(selecting && hideAssigned && c.section)),
+    [chapters, f, selecting, hideAssigned],
+  );
+  // the same two functions for the life of the page, so the chapter list is drawn again only when it changes
+  const act = useRef<{ pick: (c: ChapterHead, shift: boolean) => void; move: (i: number, to: number) => void }>({ pick: () => {}, move: () => {} });
+  const onPick = useCallback((c: ChapterHead, shift: boolean) => act.current.pick(c, shift), []);
+  const onMove = useCallback((i: number, to: number) => act.current.move(i, to), []);
+  useEffect(() => {
+    if (!tool || toolBusy) return;
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setTool(null);
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [tool, toolBusy]);
+
   if (error) return <p className="error">{error}</p>;
   if (!form || !chapters) return <div className="muted">Loading…</div>;
   if (isNew && !editable) return <p className="muted">This book was not found.</p>;
+
+  // a book in the recycle bin comes back only through Restore, which brings its chapters back with it
+  if (page.data?.book?.deleted_at)
+    return (
+      <section className="card">
+        <h1>This book is in the recycle bin</h1>
+        <p className="muted">{role === 'admin' ? 'Restore it there to see or change it.' : 'An admin can restore it.'}</p>
+        <a className="btn primary" href={role === 'admin' ? '#/bin' : '#/'}>
+          {role === 'admin' ? 'Open the recycle bin' : 'Back to books'}
+        </a>
+      </section>
+    );
 
   const set = (p: Partial<BookInput>) => setForm((f) => (f ? { ...f, ...p } : f));
 
@@ -158,7 +189,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
       return;
     try {
       await deleteBook(form.id);
-      invalidate(keys.shelf, keys.bin);
+      invalidate(keys.shelf, keys.bin, keys.book(form.id), 'chapter:', 'analytics:');
       setSaved(JSON.stringify(form));
       setLeaveGuard(null);
       toast('Book moved to the recycle bin');
@@ -178,68 +209,83 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
     setChapters(next.map((x, k) => ({ ...x, number: k + 1 })));
     try {
       await renumber(next);
+      // the moved chapters were saved again: an editor page kept from before would report a clash
+      invalidate('chapter:');
       remember({ chapters: next.map((x, k) => ({ ...x, number: k + 1 })) });
     } catch (e) {
       setChapters(before);
       toast(errorText(e), 'error');
+      // some numbers may have been saved before it failed: show what the cloud has
+      movingRef.current = false;
+      invalidate('chapter:');
+      page.refresh();
     } finally {
       setMoving(false);
     }
   };
 
-  const f = filter.trim().toLowerCase();
-  const shownChapters = chapters.filter(
-    (c) => (!f || [c.title, c.title_gu, c.label, c.section].some((s) => s?.toLowerCase().includes(f))) && !(selecting && hideAssigned && c.section),
-  );
   const allShownPicked = shownChapters.length > 0 && shownChapters.every((c) => picked.has(c.id));
   const sectionNames = Array.from(new Set(chapters.map((c) => c.section).filter(Boolean))) as string[];
   /** A click ticks one chapter; Shift+click ticks every chapter between it and the last one clicked. */
   const pick = (c: ChapterHead, shift: boolean) => {
     const at = shownChapters.indexOf(c);
+    const last = shownChapters.findIndex((x) => x.id === lastPick);
     setPicked((old) => {
       const next = new Set(old);
       const on = !old.has(c.id);
-      if (shift && lastPick !== null) {
-        const [a, b] = [Math.min(lastPick, at), Math.max(lastPick, at)];
+      if (shift && last >= 0) {
+        const [a, b] = [Math.min(last, at), Math.max(last, at)];
         shownChapters.slice(a, b + 1).forEach((x) => (on ? next.add(x.id) : next.delete(x.id)));
       } else if (on) next.add(c.id);
       else next.delete(c.id);
       return next;
     });
-    setLastPick(at);
+    setLastPick(c.id);
   };
+  act.current = { pick, move };
+  const some = (n: number) => `${n} ${n === 1 ? 'chapter' : 'chapters'}`;
   const stopSelecting = () => {
     setSelecting(false);
     setPicked(new Set());
     setLastPick(null);
   };
   const applySection = async (name: string) => {
-    const ids = chapters.filter((c) => picked.has(c.id)).map((c) => c.id);
+    const value = name.trim() || null;
+    const count = chapters.filter((c) => picked.has(c.id)).length;
+    // only those that change are saved, so phones don't fetch the others again
+    const ids = chapters.filter((c) => picked.has(c.id) && (c.section || null) !== value).map((c) => c.id);
+    setMany(true);
     try {
       await setChaptersSection(ids, name);
-      const value = name.trim() || null;
+      ids.forEach((id) => invalidate(keys.chapter(id)));
       const updated = chapters.map((c) => (picked.has(c.id) ? { ...c, section: value } : c));
       setChapters(updated);
       remember({ chapters: updated });
-      toast(value ? `${ids.length} chapters are now in “${value}”` : `${ids.length} chapters taken out of their section`);
+      toast(value ? `${some(count)} now in “${value}”` : `${some(count)} taken out of their section`);
       setSectionAsk(null);
       stopSelecting();
     } catch (e) {
       toast(errorText(e), 'error');
+    } finally {
+      setMany(false);
     }
   };
   const applyPublished = async (published: boolean) => {
-    const ids = chapters.filter((c) => picked.has(c.id)).map((c) => c.id);
+    const count = chapters.filter((c) => picked.has(c.id)).length;
+    const ids = chapters.filter((c) => picked.has(c.id) && (c.published === 0) === published).map((c) => c.id);
+    setMany(true);
     try {
       await setChaptersPublished(ids, published);
       const updated = chapters.map((c) => (picked.has(c.id) ? { ...c, published: published ? 1 : 0 } : c));
       setChapters(updated);
       remember({ chapters: updated });
       ids.forEach((id) => invalidate(keys.chapter(id)));
-      toast(published ? `${ids.length} chapters can now be read` : `${ids.length} chapters are now drafts, hidden from readers`);
+      toast(published ? `${some(count)} published for readers` : `${some(count)} kept as ${count === 1 ? 'a draft' : 'drafts'}, hidden from readers`);
       stopSelecting();
     } catch (e) {
       toast(errorText(e), 'error');
+    } finally {
+      setMany(false);
     }
   };
   const runCheck = async () => {
@@ -291,7 +337,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                 <>
                   <label className="btn secondary sm">
                     Upload cover
-                    <input type="file" accept="image/*" hidden onChange={(e) => onCover(e.target.files?.[0])} />
+                    <input type="file" accept="image/*" hidden onChange={(e) => onCover(takeFile(e))} />
                   </label>
                   {form.cover_uri ? (
                     <button className="btn ghost sm" onClick={() => set({ cover_uri: null })}>
@@ -347,7 +393,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
               </div>
               <div className="two">
                 <Field label="Order on the shelf" hint="Lower numbers come first">
-                  <input type="number" value={form.sort_order} onChange={(e) => set({ sort_order: Number(e.target.value) || 0 })} />
+                  <NumberInput value={form.sort_order} onChange={(n) => set({ sort_order: n })} />
                 </Field>
                 <label className="check">
                   <input type="checkbox" checked={!!form.published} onChange={(e) => set({ published: e.target.checked ? 1 : 0 })} />
@@ -432,17 +478,17 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                 <span className="row gap-sm wrap">
                   {draftsReady ? (
                     <>
-                      <button className="btn ghost sm" disabled={!picked.size} onClick={() => applyPublished(false)}>
+                      <button className="btn ghost sm" disabled={!picked.size || many} onClick={() => applyPublished(false)}>
                         Make draft
                       </button>
-                      <button className="btn ghost sm" disabled={!picked.size} onClick={() => applyPublished(true)}>
+                      <button className="btn ghost sm" disabled={!picked.size || many} onClick={() => applyPublished(true)}>
                         Publish
                       </button>
                     </>
                   ) : null}
                   <button
                     className="btn primary sm"
-                    disabled={!picked.size}
+                    disabled={!picked.size || many}
                     onClick={() => setSectionAsk(chapters.find((c) => picked.has(c.id))?.section ?? '')}
                   >
                     Set section
@@ -455,73 +501,22 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
             <input className="search sm" type="search" placeholder="Find a chapter" value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Find a chapter" />
           ) : null}
           {!chapters.length ? <p className="muted empty">{isNew ? 'Save the book, then add its chapters.' : 'No chapters yet.'}</p> : null}
-          <ol className="chapter-list">
-            {shownChapters.map((c) => {
-              const i = chapters.indexOf(c);
-              const showSection = !f && c.section && c.section !== chapters[i - 1]?.section;
-              return (
-                <li key={c.id}>
-                  {showSection ? <div className="section-name">{c.section}</div> : null}
-                  <div className={`chapter-row ${selecting && picked.has(c.id) ? 'picked' : ''}`}>
-                    {selecting ? (
-                      <div
-                        className="chapter-link pickable"
-                        tabIndex={0}
-                        role="checkbox"
-                        aria-checked={picked.has(c.id)}
-                        onClick={(e) => pick(c, e.shiftKey)}
-                        onKeyDown={(e) => {
-                          if (e.key === ' ' || e.key === 'Enter') {
-                            e.preventDefault();
-                            pick(c, e.shiftKey);
-                          }
-                        }}
-                      >
-                        <span className={`tick ${picked.has(c.id) ? 'on' : ''}`} aria-hidden>
-                          {picked.has(c.id) ? '✓' : ''}
-                        </span>
-                        <span className="num">{c.number}</span>
-                        <span className="grow">
-                          <span className="gu">{c.title_gu || c.title}</span>
-                          <span className="muted small">
-                            {c.section ? `Section: ${c.section}` : 'No section'}
-                            {c.published === 0 ? ' · Draft' : ''}
-                          </span>
-                        </span>
-                      </div>
-                    ) : (
-                    <a className="chapter-link" href={`#/book/${bookId}/chapter/${c.id}`} onMouseEnter={() => preload.chapter(bookId, c.id)} onFocus={() => preload.chapter(bookId, c.id)}>
-                      <span className="num">{c.number}</span>
-                      <span className="grow">
-                        <span className="gu">{c.title_gu || c.title}</span>
-                        <span className="muted small">
-                          {c.label ? `${c.label} · ` : ''}
-                          {c.word_count} words
-                        </span>
-                      </span>
-                      {c.published === 0 ? <span className="badge draft">Draft</span> : null}
-                    </a>
-                    )}
-                    {editable && !f && !selecting ? (
-                      <span className="move">
-                        <button className="icon" aria-label={`Move ${c.title} up`} disabled={i === 0 || moving} onClick={() => move(i, i - 1)}>
-                          ↑
-                        </button>
-                        <button className="icon" aria-label={`Move ${c.title} down`} disabled={i === chapters.length - 1 || moving} onClick={() => move(i, i + 1)}>
-                          ↓
-                        </button>
-                      </span>
-                    ) : null}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+          <ChapterRows
+            shown={shownChapters}
+            chapters={chapters}
+            bookId={bookId}
+            picked={selecting ? picked : null}
+            filtered={!!f}
+            movable={editable && !f && !selecting}
+            moving={moving}
+            onPick={onPick}
+            onMove={onMove}
+          />
         </section>
       </div>
       {tool ? (
         <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && !toolBusy && setTool(null)}>
-          <div className="dialog wide" role="dialog" aria-modal="true" aria-label={tool === 'check' ? 'Book check' : 'Export'} onKeyDown={(e) => e.key === 'Escape' && !toolBusy && setTool(null)}>
+          <div className="dialog wide" role="dialog" aria-modal="true" aria-label={tool === 'check' ? 'Book check' : 'Export'}>
             {tool === 'export' ? (
               <>
                 <h2>Export this book</h2>
@@ -537,7 +532,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                   </button>
                   <button className="choice" disabled={toolBusy} onClick={() => runExport('json')}>
                     <strong>Full backup (.json)</strong>
-                    <span className="muted small">Also keeps sections and chapter labels</span>
+                    <span className="muted small">Also keeps sections, chapter labels and which chapters are drafts</span>
                   </button>
                 </div>
               </>
@@ -597,7 +592,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
               applySection(sectionAsk);
             }}
           >
-            <h2>Section for {picked.size} chapters</h2>
+            <h2>Section for {some(picked.size)}</h2>
             <p className="muted small">Leave it empty to take them out of their section.</p>
             <input autoFocus value={sectionAsk} onChange={(e) => setSectionAsk(e.target.value)} placeholder="Section name" aria-label="Section name" />
             {sectionNames.length ? (
@@ -613,7 +608,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
               <button type="button" className="btn ghost" onClick={() => setSectionAsk(null)}>
                 Cancel
               </button>
-              <button className="btn primary">{sectionAsk.trim() ? 'Apply section' : 'Remove section'}</button>
+              <button className="btn primary" disabled={many}>{sectionAsk.trim() ? 'Apply section' : 'Remove section'}</button>
             </div>
           </form>
         </div>
@@ -626,3 +621,94 @@ function toInput(b: Book): BookInput {
   const { updated_at: _u, deleted_at: _d, source: _s, ...rest } = b;
   return rest;
 }
+
+/** The chapter list, apart from the form beside it, so typing in the form never draws a long list again. */
+const ChapterRows = memo(function ChapterRows({
+  shown,
+  chapters,
+  bookId,
+  picked,
+  filtered,
+  movable,
+  moving,
+  onPick,
+  onMove,
+}: {
+  shown: ChapterHead[];
+  chapters: ChapterHead[];
+  bookId: string;
+  /** the ticked chapters, or null when not choosing */
+  picked: Set<string> | null;
+  filtered: boolean;
+  movable: boolean;
+  moving: boolean;
+  onPick: (c: ChapterHead, shift: boolean) => void;
+  onMove: (from: number, to: number) => void;
+}) {
+  const places = useMemo(() => new Map(chapters.map((c, i) => [c.id, i])), [chapters]);
+  return (
+    <ol className="chapter-list">
+      {shown.map((c) => {
+        const i = places.get(c.id) ?? 0;
+        const showSection = !filtered && c.section && c.section !== chapters[i - 1]?.section;
+        const on = !!picked?.has(c.id);
+        return (
+          <li key={c.id}>
+            {showSection ? <div className="section-name">{c.section}</div> : null}
+            <div className={`chapter-row ${on ? 'picked' : ''}`}>
+              {picked ? (
+                <div
+                  className="chapter-link pickable"
+                  tabIndex={0}
+                  role="checkbox"
+                  aria-checked={on}
+                  onClick={(e) => onPick(c, e.shiftKey)}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      onPick(c, e.shiftKey);
+                    }
+                  }}
+                >
+                  <span className={`tick ${on ? 'on' : ''}`} aria-hidden>
+                    {on ? '✓' : ''}
+                  </span>
+                  <span className="num">{c.number}</span>
+                  <span className="grow">
+                    <span className="gu">{c.title_gu || c.title}</span>
+                    <span className="muted small">
+                      {c.section ? `Section: ${c.section}` : 'No section'}
+                      {c.published === 0 ? ' · Draft' : ''}
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <a className="chapter-link" href={`#/book/${bookId}/chapter/${c.id}`} {...ahead(() => preload.chapter(bookId, c.id))}>
+                  <span className="num">{c.number}</span>
+                  <span className="grow">
+                    <span className="gu">{c.title_gu || c.title}</span>
+                    <span className="muted small">
+                      {c.label ? `${c.label} · ` : ''}
+                      {c.word_count} words
+                    </span>
+                  </span>
+                  {c.published === 0 ? <span className="badge draft">Draft</span> : null}
+                </a>
+              )}
+              {movable ? (
+                <span className="move">
+                  <button className="icon" aria-label={`Move ${c.title} up`} disabled={i === 0 || moving} onClick={() => onMove(i, i - 1)}>
+                    ↑
+                  </button>
+                  <button className="icon" aria-label={`Move ${c.title} down`} disabled={i === chapters.length - 1 || moving} onClick={() => onMove(i, i + 1)}>
+                    ↓
+                  </button>
+                </span>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+});

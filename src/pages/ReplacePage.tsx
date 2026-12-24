@@ -3,13 +3,17 @@ import { ConflictError, findInChapters, saveReplaced, type FoundChapter } from '
 import { findPattern, replaceAll, snippets, touchesMarkup } from '../bookTools';
 import { invalidate, useCached } from '../cache';
 import { keys, loadShelf } from '../loaders';
+import { setLeaveGuard } from '../router';
 import { confirmDialog, errorText, FieldBox, Select, toast } from '../ui';
 
 interface Hit {
   chapter: FoundChapter;
   count: number;
+  titles: ReturnType<typeof snippets>['list'];
   list: ReturnType<typeof snippets>['list'];
 }
+/** Places shown under each chapter before "Show all". */
+const FEW = 3;
 
 /** Fix a spelling or a phrase across one book or every book: search, look at each place, then replace. */
 export function ReplacePage() {
@@ -29,6 +33,7 @@ export function ReplacePage() {
   const [searched, setSearched] = useState<{ find: string; re: RegExp } | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
 
   const search = async () => {
     const re = findPattern(find, wholeWord, matchCase);
@@ -38,12 +43,15 @@ export function ReplacePage() {
       const found = await findInChapters(find, bookId || null);
       const list: Hit[] = [];
       for (const c of found) {
-        const inTitle = snippets(`${c.title}\n${c.title_gu ?? ''}`, re).count;
-        const inBody = snippets(c.body, re, 3);
-        if (inTitle + inBody.count) list.push({ chapter: c, count: inTitle + inBody.count, list: inBody.list });
+        // each title on its own, so the words around a place never come from the other one
+        const inTitles = [c.title, c.title_gu ?? ''].map((t) => snippets(t, re, Infinity));
+        const inBody = snippets(c.body, re, FEW);
+        const count = inTitles[0].count + inTitles[1].count + inBody.count;
+        if (count) list.push({ chapter: c, count, titles: inTitles.flatMap((t) => t.list), list: inBody.list });
       }
       setHits(list);
       setSearched({ find, re });
+      setOpen(new Set());
       setPicked(new Set(list.map((h) => h.chapter.id)));
     } catch (e) {
       toast(errorText(e), 'error');
@@ -64,13 +72,18 @@ export function ReplacePage() {
     if (!ok) return;
     let done = 0;
     const skipped: string[] = [];
+    // leaving now would stop halfway: ask first
+    setLeaveGuard(() => true);
     for (const h of chosen) {
       setBusy(`Replacing… ${done + skipped.length + 1} of ${chosen.length}`);
       const c = h.chapter;
       try {
+        const title = replaceAll(c.title, searched.re, replace);
+        const title_gu = c.title_gu === null ? null : replaceAll(c.title_gu, searched.re, replace);
+        if (!title.trim() && !title_gu?.trim()) throw new Error('it would be left without a title');
         await saveReplaced(c, {
-          title: replaceAll(c.title, searched.re, replace),
-          title_gu: c.title_gu === null ? null : replaceAll(c.title_gu, searched.re, replace),
+          title: title.trim() ? title : title_gu!,
+          title_gu,
           body: replaceAll(c.body, searched.re, replace),
         });
         invalidate(keys.chapter(c.id), keys.book(c.book_id));
@@ -79,6 +92,7 @@ export function ReplacePage() {
         skipped.push(`${bookName(c.book_id)} ${c.number}${e instanceof ConflictError ? ' (changed by someone since the search)' : `: ${errorText(e)}`}`);
       }
     }
+    setLeaveGuard(null);
     setBusy(null);
     invalidate(keys.shelf, 'analytics:');
     setHits(null);
@@ -153,7 +167,7 @@ export function ReplacePage() {
                 <label className="check small">
                   <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(hits.map((h) => h.chapter.id)))} />
                   <span>
-                    {allPicked ? 'Clear all' : 'Select all'} · found in <strong>{hits.length}</strong> chapters
+                    {allPicked ? 'Clear all' : 'Select all'} · found in <strong>{hits.length}</strong> {hits.length === 1 ? 'chapter' : 'chapters'}
                   </span>
                 </label>
                 <button className="btn primary" disabled={!chosen.length || !!busy} onClick={run}>
@@ -183,7 +197,16 @@ export function ReplacePage() {
                           <span className="muted small"> · {h.count} {h.count === 1 ? 'place' : 'places'}</span>
                         </span>
                       </label>
-                      {h.list.map((sn, i) => (
+                      {h.titles.map((sn, i) => (
+                        <p key={`t${i}`} className="snippet gu">
+                          <span className="small">Title: </span>
+                          {sn.before}
+                          <del>{sn.found}</del>
+                          {replace ? <ins>{replace}</ins> : null}
+                          {sn.after}
+                        </p>
+                      ))}
+                      {(open.has(h.chapter.id) && searched ? snippets(h.chapter.body, searched.re, Infinity).list : h.list).map((sn, i) => (
                         <p key={i} className="snippet gu">
                           …{sn.before}
                           <del>{sn.found}</del>
@@ -191,8 +214,10 @@ export function ReplacePage() {
                           {sn.after}…
                         </p>
                       ))}
-                      {h.count > h.list.length ? (
-                        <p className="muted small">and {h.count - h.list.length} more</p>
+                      {h.count > h.titles.length + h.list.length && !open.has(h.chapter.id) ? (
+                        <button className="btn ghost sm show-places" onClick={() => setOpen((o) => new Set([...o, h.chapter.id]))}>
+                          Show {h.count - h.titles.length - h.list.length} more
+                        </button>
                       ) : null}
                     </div>
                   ))}

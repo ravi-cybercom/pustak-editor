@@ -8,7 +8,15 @@ export function setLeaveGuard(fn: (() => boolean) | null) {
 const LEAVE = 'You have changes that are not saved. Leave without saving?';
 const mayLeave = () => !(guard && guard()) || window.confirm(LEAVE);
 
-const read = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+/** A link cut off in the middle of a letter can't be decoded: it is used as it is, and simply finds nothing. */
+const decode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+const read = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decode);
 
 /** Hash routes (#/book/123), which work on GitHub Pages without any server setup. */
 export function useRoute(): string[] {
