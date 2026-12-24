@@ -3,7 +3,10 @@ import {
   canEdit,
   ConflictError,
   deleteBook,
+  draftsReady,
+  listChapterBodies,
   newId,
+  setChaptersPublished,
   renumber,
   saveBook,
   setChaptersSection,
@@ -18,6 +21,7 @@ import { go, setLeaveGuard } from '../router';
 import { invalidate, setCached, useCached } from '../cache';
 import { keys, loadBookPage, preload } from '../loaders';
 import { confirmDialog, COVER_COLORS, Cover, errorText, Field, FieldBox, Select, toast } from '../ui';
+import { checkBook, download, exportBook, type ExportFormat, type Finding } from '../bookTools';
 
 const blank = (id: string): BookInput => ({
   id,
@@ -46,6 +50,10 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
   const [filter, setFilter] = useState('');
   // choosing many chapters to put them in one section, as in the app
   const [selecting, setSelecting] = useState(false);
+  // the health check's findings (null = not run), and which tool dialog is open
+  const [tool, setTool] = useState<'check' | 'export' | null>(null);
+  const [findings, setFindings] = useState<Finding[] | null>(null);
+  const [toolBusy, setToolBusy] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [hideAssigned, setHideAssigned] = useState(false);
   const [lastPick, setLastPick] = useState<number | null>(null);
@@ -220,6 +228,46 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
       toast(errorText(e), 'error');
     }
   };
+  const applyPublished = async (published: boolean) => {
+    const ids = chapters.filter((c) => picked.has(c.id)).map((c) => c.id);
+    try {
+      await setChaptersPublished(ids, published);
+      const updated = chapters.map((c) => (picked.has(c.id) ? { ...c, published: published ? 1 : 0 } : c));
+      setChapters(updated);
+      remember({ chapters: updated });
+      ids.forEach((id) => invalidate(keys.chapter(id)));
+      toast(published ? `${ids.length} chapters can now be read` : `${ids.length} chapters are now drafts, hidden from readers`);
+      stopSelecting();
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  };
+  const runCheck = async () => {
+    setTool('check');
+    setFindings(null);
+    setToolBusy(true);
+    try {
+      setFindings(checkBook(form as unknown as Book, await listChapterBodies(bookId)));
+    } catch (e) {
+      toast(errorText(e), 'error');
+      setTool(null);
+    } finally {
+      setToolBusy(false);
+    }
+  };
+  const runExport = async (format: ExportFormat) => {
+    setToolBusy(true);
+    try {
+      const f = exportBook(form as unknown as Book, await listChapterBodies(bookId), format);
+      download(f.name, f.type, f.text);
+      toast(`Downloading ${f.name}`);
+      setTool(null);
+    } catch (e) {
+      toast(errorText(e), 'error');
+    } finally {
+      setToolBusy(false);
+    }
+  };
   const addChapter = () => {
     if (isNew) return toast('Save the book first, then add chapters.', 'error');
     go(`/book/${bookId}/chapter/${newId()}`);
@@ -320,8 +368,26 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
               ) : (
                 <span />
               )}
-              <button className="btn primary" onClick={() => save()} disabled={busy || !dirty}>
-                {busy ? 'Saving…' : isNew ? 'Create book' : 'Save book'}
+              <span className="row gap-sm">
+                {!isNew ? (
+                  <>
+                    <button className="btn ghost" onClick={runCheck} disabled={busy}>
+                      Check book
+                    </button>
+                    <button className="btn ghost" onClick={() => setTool('export')} disabled={busy}>
+                      Export
+                    </button>
+                  </>
+                ) : null}
+                <button className="btn primary" onClick={() => save()} disabled={busy || !dirty}>
+                  {busy ? 'Saving…' : isNew ? 'Create book' : 'Save book'}
+                </button>
+              </span>
+            </div>
+          ) : !isNew ? (
+            <div className="row end actions">
+              <button className="btn ghost" onClick={() => setTool('export')}>
+                Export
               </button>
             </div>
           ) : null}
@@ -334,7 +400,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
               <span className="row gap-sm">
                 {chapters.length ? (
                   <button className={`btn ${selecting ? 'secondary' : 'ghost'} sm`} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
-                    {selecting ? 'Done' : 'Set section'}
+                    {selecting ? 'Done' : 'Select'}
                   </button>
                 ) : null}
                 {!selecting ? (
@@ -347,7 +413,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
           </div>
           {selecting ? (
             <div className="select-bar">
-              <p className="small">Tick the chapters, then press Apply section. Shift+click ticks a run of chapters.</p>
+              <p className="small">Tick the chapters, then choose what to do. Shift+click ticks a run of chapters.</p>
               <label className="check small">
                 <input type="checkbox" checked={hideAssigned} onChange={(e) => setHideAssigned(e.target.checked)} />
                 <span>Hide chapters that already have a section ({chapters.filter((c) => !!c.section).length})</span>
@@ -363,13 +429,25 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                     {allShownPicked ? 'Clear all' : 'Select all'} · <strong>{picked.size}</strong> selected
                   </span>
                 </label>
-                <button
-                  className="btn primary sm"
-                  disabled={!picked.size}
-                  onClick={() => setSectionAsk(chapters.find((c) => picked.has(c.id))?.section ?? '')}
-                >
-                  Apply section
-                </button>
+                <span className="row gap-sm wrap">
+                  {draftsReady ? (
+                    <>
+                      <button className="btn ghost sm" disabled={!picked.size} onClick={() => applyPublished(false)}>
+                        Make draft
+                      </button>
+                      <button className="btn ghost sm" disabled={!picked.size} onClick={() => applyPublished(true)}>
+                        Publish
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    className="btn primary sm"
+                    disabled={!picked.size}
+                    onClick={() => setSectionAsk(chapters.find((c) => picked.has(c.id))?.section ?? '')}
+                  >
+                    Set section
+                  </button>
+                </span>
               </div>
             </div>
           ) : null}
@@ -405,7 +483,10 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                         <span className="num">{c.number}</span>
                         <span className="grow">
                           <span className="gu">{c.title_gu || c.title}</span>
-                          <span className="muted small">{c.section ? `Section: ${c.section}` : 'No section'}</span>
+                          <span className="muted small">
+                            {c.section ? `Section: ${c.section}` : 'No section'}
+                            {c.published === 0 ? ' · Draft' : ''}
+                          </span>
                         </span>
                       </div>
                     ) : (
@@ -418,6 +499,7 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
                           {c.word_count} words
                         </span>
                       </span>
+                      {c.published === 0 ? <span className="badge draft">Draft</span> : null}
                     </a>
                     )}
                     {editable && !f && !selecting ? (
@@ -437,6 +519,71 @@ export function BookPage({ bookId, role }: { bookId: string; role: Role }) {
           </ol>
         </section>
       </div>
+      {tool ? (
+        <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && !toolBusy && setTool(null)}>
+          <div className="dialog wide" role="dialog" aria-modal="true" aria-label={tool === 'check' ? 'Book check' : 'Export'} onKeyDown={(e) => e.key === 'Escape' && !toolBusy && setTool(null)}>
+            {tool === 'export' ? (
+              <>
+                <h2>Export this book</h2>
+                <p className="muted small">Downloads every chapter to this computer. Markdown and the full backup can be imported again.</p>
+                <div className="choice-list">
+                  <button className="choice" disabled={toolBusy} onClick={() => runExport('md')}>
+                    <strong>Markdown (.md)</strong>
+                    <span className="muted small">Chapters with their notes and formatting, in the format the Import page reads</span>
+                  </button>
+                  <button className="choice" disabled={toolBusy} onClick={() => runExport('txt')}>
+                    <strong>Plain text (.txt)</strong>
+                    <span className="muted small">The words as readers see them, with each chapter's notes listed under it</span>
+                  </button>
+                  <button className="choice" disabled={toolBusy} onClick={() => runExport('json')}>
+                    <strong>Full backup (.json)</strong>
+                    <span className="muted small">Also keeps sections and chapter labels</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2>Book check</h2>
+                {toolBusy || !findings ? (
+                  <p className="muted">Reading every chapter…</p>
+                ) : !findings.length ? (
+                  <p>Everything looks right: no empty chapters, broken notes or numbering problems.</p>
+                ) : (
+                  <>
+                    <p className="muted small">
+                      {findings.filter((f) => f.severity === 'problem').length} to fix, {findings.filter((f) => f.severity === 'warning').length} to look at. Click a line to open its chapter.
+                    </p>
+                    <ul className="findings">
+                      {[...findings].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'problem' ? -1 : 1)).map((f, i) => (
+                        <li key={i} className={f.severity}>
+                          <span className={`badge ${f.severity === 'problem' ? 'danger' : 'warn'}`}>{f.severity === 'problem' ? 'Fix' : 'Look'}</span>
+                          {f.chapterId ? (
+                            <a className="gu" href={`#/book/${bookId}/chapter/${f.chapterId}`} onClick={() => setTool(null)}>
+                              {f.text}
+                            </a>
+                          ) : (
+                            <span className="gu">{f.text}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </>
+            )}
+            <div className="dialog-actions">
+              {tool === 'check' && findings ? (
+                <button className="btn ghost" onClick={runCheck} disabled={toolBusy}>
+                  Check again
+                </button>
+              ) : null}
+              <button className="btn secondary" onClick={() => setTool(null)} disabled={toolBusy}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {sectionAsk !== null ? (
         <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && setSectionAsk(null)}>
           <form

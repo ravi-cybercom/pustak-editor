@@ -24,6 +24,8 @@ const pageCode = {
   import: () => import('./pages/ImportPage'),
   users: () => import('./pages/UsersPage'),
   analytics: () => import('./pages/AnalyticsPage'),
+  replace: () => import('./pages/ReplacePage'),
+  activity: () => import('./pages/ActivityPage'),
 };
 const BookPage = lazyPage(pageCode.book, 'BookPage');
 const ChapterPage = lazyPage(pageCode.chapter, 'ChapterPage');
@@ -34,6 +36,8 @@ const SuggestionsPage = lazyPage(pageCode.suggestions, 'SuggestionsPage');
 const ImportPage = lazyPage(pageCode.import, 'ImportPage');
 const UsersPage = lazyPage(pageCode.users, 'UsersPage');
 const AnalyticsPage = lazyPage(pageCode.analytics, 'AnalyticsPage');
+const ReplacePage = lazyPage(pageCode.replace, 'ReplacePage');
+const ActivityPage = lazyPage(pageCode.activity, 'ActivityPage');
 
 export function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
@@ -118,6 +122,8 @@ export function App() {
   else if (page === 'suggestions' && admin) body = <SuggestionsPage onCount={setPending} />;
   else if (page === 'users' && admin) body = <UsersPage me={email ?? ''} />;
   else if (page === 'analytics') body = <AnalyticsPage role={role} />;
+  else if (page === 'replace' && editor) body = <ReplacePage />;
+  else if (page === 'activity' && admin) body = <ActivityPage />;
   else body = <Books role={role} bin={page === 'bin'} />;
 
   const tabs: [string, string, boolean][] = [
@@ -128,7 +134,9 @@ export function App() {
     ['names', 'Search names', admin],
     ['suggestions', 'Suggested edits', admin],
     ['users', 'Users', admin],
+    ['activity', 'Activity', admin],
     ['import', 'Import book', editor],
+    ['replace', 'Find and replace', editor],
     ['bin', 'Recycle bin', admin],
   ];
   const here = page === 'book' || !page ? '' : page;

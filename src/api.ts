@@ -34,6 +34,8 @@ export interface ChapterHead {
   title_gu: string | null;
   word_count: number;
   updated_at: number;
+  /** 0 = draft, seen only by admins and editors. Missing before the v1.5 server update. */
+  published?: number;
 }
 
 export interface Chapter extends ChapterHead {
@@ -84,7 +86,35 @@ export async function myRole(): Promise<Role> {
 
 const BOOK_COLS =
   'id, publisher_id, title, title_gu, author, series, description, cover_uri, cover_color, language, sort_order, source, published, updated_at, deleted_at';
-const HEAD_COLS = 'id, book_id, number, label, section, title, title_gu, word_count, updated_at';
+const HEAD_BASE = 'id, book_id, number, label, section, title, title_gu, word_count, updated_at';
+let HEAD_COLS = `${HEAD_BASE}, published`;
+/** Whether the server has had the v1.5 update (draft chapters, activity log). Learned on first use. */
+export let draftsReady = true;
+const missingColumn = (e: { code?: string; message?: string } | null) => !!e && (e.code === '42703' || /column .*published.* does not exist/i.test(e.message ?? ''));
+let probed: Promise<boolean> | null = null;
+/** Finds out once whether the server has the draft column (v1.5 update). */
+export function probeDrafts(): Promise<boolean> {
+  probed ??= (async () => {
+    const { error } = await supabase.from('chapters').select('published').limit(1);
+    if (missingColumn(error)) {
+      draftsReady = false;
+      HEAD_COLS = HEAD_BASE;
+    }
+    return draftsReady;
+  })();
+  return probed;
+}
+/** Runs a chapter read; before the v1.5 server update it reads again without the draft column. */
+async function readChapters<T>(run: (cols: string) => PromiseLike<{ data: T; error: { code?: string; message?: string } | null }>): Promise<T> {
+  let r = await run(HEAD_COLS);
+  if (missingColumn(r.error)) {
+    draftsReady = false;
+    HEAD_COLS = HEAD_BASE;
+    r = await run(HEAD_COLS);
+  }
+  fail(r.error);
+  return r.data;
+}
 
 export async function listBooks(deleted = false): Promise<Book[]> {
   let q = supabase.from('books').select(BOOK_COLS);
@@ -130,15 +160,38 @@ export async function listPublishers(): Promise<Publisher[]> {
 }
 
 export async function listChapters(bookId: string): Promise<ChapterHead[]> {
-  const { data, error } = await supabase.from('chapters').select(HEAD_COLS).eq('book_id', bookId).is('deleted_at', null).order('number');
-  fail(error);
-  return (data ?? []) as ChapterHead[];
+  const data = await readChapters((cols) => supabase.from('chapters').select(cols).eq('book_id', bookId).is('deleted_at', null).order('number'));
+  return (data ?? []) as unknown as ChapterHead[];
 }
 
 export async function getChapter(id: string): Promise<Chapter | null> {
-  const { data, error } = await supabase.from('chapters').select(`${HEAD_COLS}, body, deleted_at`).eq('id', id).maybeSingle();
-  fail(error);
-  return data as Chapter | null;
+  const data = await readChapters((cols) => supabase.from('chapters').select(`${cols}, body, deleted_at`).eq('id', id).maybeSingle());
+  return data as unknown as Chapter | null;
+}
+
+/** Every chapter of a book with its text, in order: for the health check and export. */
+export async function listChapterBodies(bookId: string): Promise<Chapter[]> {
+  const out: Chapter[] = [];
+  for (let from = 0; ; from += 200) {
+    const data = await readChapters((cols) =>
+      supabase.from('chapters').select(`${cols}, body, deleted_at`).eq('book_id', bookId).is('deleted_at', null).order('number').range(from, from + 199),
+    );
+    const rows = (data ?? []) as unknown as Chapter[];
+    out.push(...rows);
+    if (rows.length < 200) return out;
+  }
+}
+
+/** Marks chapters as drafts (hidden from readers) or published. */
+export async function setChaptersPublished(ids: string[], published: boolean) {
+  if (!draftsReady) throw new Error('Drafts need the v1.5 server update first.');
+  const t = Date.now();
+  for (let i = 0; i < ids.length; i += 100) {
+    const part = ids.slice(i, i + 100);
+    const { data, error } = await supabase.from('chapters').update({ published: published ? 1 : 0, updated_at: t }).in('id', part).select('id');
+    fail(error);
+    if ((data ?? []).length !== part.length) throw new Error('This account is not allowed to change chapters.');
+  }
 }
 
 /** Stops a save over someone else's newer one, unless `force`. */
@@ -200,9 +253,12 @@ export type ChapterInput = Omit<Chapter, 'updated_at' | 'word_count' | 'deleted_
 export async function saveChapter(c: ChapterInput, openedAt: number | null, force = false): Promise<number> {
   await checkFresh('chapters', c.id, openedAt, force);
   const t = Date.now();
+  // before the v1.5 server update there is no draft column to send
+  const { published, ...rest } = c;
   await write('chapters', [
     {
-      ...c,
+      ...rest,
+      ...(draftsReady && published !== undefined ? { published } : {}),
       label: c.label?.trim() || null,
       section: c.section?.trim() || null,
       title: c.title.trim(),
@@ -634,7 +690,8 @@ export function parseBookText(text: string, fileName: string): ImportedBook {
   return { title, chapters: chapters.filter((c) => c.title || c.body) };
 }
 
-export async function importBook(b: ImportedBook, onProgress?: (done: number, total: number) => void): Promise<string> {
+export async function importBook(b: ImportedBook, onProgress?: (done: number, total: number) => void, drafts = false): Promise<string> {
+  await probeDrafts();
   const id = newId();
   await saveBook(
     { id, publisher_id: null, title: b.title, title_gu: b.title_gu ?? null, author: b.author ?? null, series: b.series ?? null, description: b.description ?? null, cover_uri: null, cover_color: '#7C2D12', sort_order: 0, published: 1 },
@@ -653,6 +710,7 @@ export async function importBook(b: ImportedBook, onProgress?: (done: number, to
     word_count: countWords(c.body),
     updated_at: t,
     deleted_at: null,
+    ...(draftsReady ? { published: drafts ? 0 : 1 } : {}),
   }));
   // sent in parts of at most 20 chapters or about 400 KB, so long chapters never make one request too big
   let done = 0;
@@ -835,4 +893,80 @@ export async function loadAnalytics(admin: boolean): Promise<Analytics> {
     users,
     recent,
   };
+}
+
+// ---------------------------------------------------------------- find and replace
+
+export interface FoundChapter {
+  id: string;
+  book_id: string;
+  number: number;
+  label: string | null;
+  title: string;
+  title_gu: string | null;
+  body: string;
+  updated_at: number;
+}
+
+/**
+ * Chapters whose text or title contains the words (ignoring case), in one book or all books.
+ * The exact matching (whole words, case) is done afterwards on these.
+ */
+export async function findInChapters(find: string, bookId: string | null): Promise<FoundChapter[]> {
+  const like = `%${find.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+  const cols = 'id, book_id, number, label, title, title_gu, body, updated_at';
+  const found = new Map<string, FoundChapter>();
+  await Promise.all(
+    (['body', 'title', 'title_gu'] as const).map(async (col) => {
+      for (let from = 0; from < 5000; from += 500) {
+        let q = supabase.from('chapters').select(cols).is('deleted_at', null).ilike(col, like);
+        if (bookId) q = q.eq('book_id', bookId);
+        const { data, error } = await q.order('id').range(from, from + 499);
+        fail(error);
+        for (const r of (data ?? []) as FoundChapter[]) found.set(r.id, r);
+        if ((data ?? []).length < 500) break;
+      }
+    }),
+  );
+  return [...found.values()].sort((a, b) => a.book_id.localeCompare(b.book_id) || a.number - b.number);
+}
+
+/** Saves a replaced title and text, unless someone saved the chapter since it was searched. */
+export async function saveReplaced(c: FoundChapter, patch: { title: string; title_gu: string | null; body: string }) {
+  await checkFresh('chapters', c.id, c.updated_at, false);
+  const t = Date.now();
+  const { data, error } = await supabase
+    .from('chapters')
+    .update({ ...patch, word_count: countWords(patch.body), updated_at: t })
+    .eq('id', c.id)
+    .select('id');
+  fail(error);
+  if (!data?.length) throw new Error('This account is not allowed to change chapters.');
+  return t;
+}
+
+// ---------------------------------------------------------------- activity log
+
+export interface Activity {
+  id: number;
+  at: string;
+  email: string | null;
+  action: 'added' | 'edited' | 'deleted' | 'restored';
+  kind: string;
+  item_id: string | null;
+  book_id: string | null;
+  label: string | null;
+}
+
+/** The latest lines of the activity log, newest first. null when the server has not had the v1.5 update. */
+export async function listActivity(opts: { before?: number; email?: string; kind?: string; bookId?: string; limit?: number } = {}): Promise<Activity[] | null> {
+  let q = supabase.from('activity_log').select('id, at, email, action, kind, item_id, book_id, label');
+  if (opts.before) q = q.lt('id', opts.before);
+  if (opts.email) q = q.eq('email', opts.email);
+  if (opts.kind) q = q.eq('kind', opts.kind);
+  if (opts.bookId) q = q.eq('book_id', opts.bookId);
+  const { data, error } = await q.order('id', { ascending: false }).limit(opts.limit ?? 300);
+  if (error && /42P01|PGRST205|does not exist|Could not find the table/i.test(`${error.code} ${error.message}`)) return null;
+  fail(error);
+  return (data ?? []) as Activity[];
 }

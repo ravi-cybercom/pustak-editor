@@ -4,6 +4,7 @@ import {
   chapterTagIds,
   ConflictError,
   deleteChapter,
+  draftsReady,
   saveChapter,
   setChapterTags,
   uploadChapterImage,
@@ -88,8 +89,8 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
     // a newer copy never replaces text being typed; the save's own check catches a clash
     if (editingRef.current) return;
     const f: ChapterInput = c
-      ? { id: c.id, book_id: c.book_id, number: c.number, label: c.label, section: c.section, title: c.title, title_gu: c.title_gu, body: c.body }
-      : { id: chapterId, book_id: bookId, number: (all.at(-1)?.number ?? 0) + 1, label: '', section: all.at(-1)?.section ?? '', title: '', title_gu: '', body: '' };
+      ? { id: c.id, book_id: c.book_id, number: c.number, label: c.label, section: c.section, title: c.title, title_gu: c.title_gu, body: c.body, ...(c.published !== undefined ? { published: c.published } : {}) }
+      : { id: chapterId, book_id: bookId, number: (all.at(-1)?.number ?? 0) + 1, label: '', section: all.at(-1)?.section ?? '', title: '', title_gu: '', body: '', ...(draftsReady ? { published: 1 } : {}) };
     setIsNew(!c);
     openedAt.current = c?.updated_at ?? null;
     setForm(f);
@@ -283,6 +284,15 @@ export function ChapterPage({ bookId, chapterId, role }: { bookId: string; chapt
               <input className="gu" value={form.section ?? ''} onChange={(e) => set({ section: e.target.value })} />
             </Field>
           </div>
+          {form.published !== undefined ? (
+            <label className="check draft-switch">
+              <input type="checkbox" checked={form.published === 0} onChange={(e) => set({ published: e.target.checked ? 0 : 1 })} />
+              <span>
+                Draft
+                <span className="field-hint">Readers don't see a draft. Admins and editors still do.</span>
+              </span>
+            </label>
+          ) : null}
         </fieldset>
         {tagData ? (
           <div className="field">

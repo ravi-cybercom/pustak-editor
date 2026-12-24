@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { importBook, parseBookText, type ImportedBook } from '../api';
+import { useEffect, useState } from 'react';
+import { importBook, probeDrafts, parseBookText, type ImportedBook } from '../api';
 import { go } from '../router';
 import { invalidate } from '../cache';
 import { keys } from '../loaders';
@@ -12,6 +12,11 @@ export function ImportPage() {
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState('');
+  const [asDrafts, setAsDrafts] = useState(false);
+  const [canDraft, setCanDraft] = useState(false);
+  useEffect(() => {
+    probeDrafts().then(setCanDraft).catch(() => setCanDraft(false));
+  }, []);
 
   const read = async (file: File | undefined) => {
     if (!file) return;
@@ -31,7 +36,7 @@ export function ImportPage() {
     if (!book) return;
     setBusy({ done: 0, total: book.chapters.length });
     try {
-      const id = await importBook(book, (done, total) => setBusy({ done, total }));
+      const id = await importBook(book, (done, total) => setBusy({ done, total }), asDrafts);
       invalidate(keys.shelf, 'analytics:');
       toast(`Imported ${book.chapters.length} chapters`);
       go(`/book/${id}`);
@@ -101,6 +106,12 @@ export function ImportPage() {
           {book.chapters.length > 200 ? <p className="muted small">and {book.chapters.length - 200} more</p> : null}
           <div className="row between actions">
             <span className="muted small">{busy ? `Uploading ${busy.done} of ${busy.total} chapters…` : 'Nothing is uploaded until you press Import.'}</span>
+            {canDraft ? (
+              <label className="check small">
+                <input type="checkbox" checked={asDrafts} onChange={(e) => setAsDrafts(e.target.checked)} />
+                <span>Import chapters as drafts (hidden from readers until published)</span>
+              </label>
+            ) : null}
             <button className="btn primary" onClick={start} disabled={!!busy || !book.title.trim()}>
               {busy ? 'Importing…' : 'Import book'}
             </button>
