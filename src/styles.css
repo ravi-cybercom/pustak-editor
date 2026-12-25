@@ -2,14 +2,14 @@
    font (Noto Serif Gujarati); English letters keep the system font. */
 @font-face {
   font-family: 'Pustak Gujarati';
-  src: url('./fonts/NotoSerifGujarati-Regular.ttf') format('truetype');
+  src: url('./fonts/NotoSerifGujarati-Regular.woff2') format('woff2');
   font-weight: 100 500;
   font-display: swap;
   unicode-range: U+0A80-0AFF, U+200C-200D, U+25CC, U+0964-0965;
 }
 @font-face {
   font-family: 'Pustak Gujarati';
-  src: url('./fonts/NotoSerifGujarati-Bold.ttf') format('truetype');
+  src: url('./fonts/NotoSerifGujarati-Bold.woff2') format('woff2');
   font-weight: 600 900;
   font-display: swap;
   unicode-range: U+0A80-0AFF, U+200C-200D, U+25CC, U+0964-0965;
@@ -1823,8 +1823,8 @@ a.bar-row:hover .bar-label {
   }
 }
 
-/* header: on narrower screens the section tabs get their own row, so none is hidden */
-@media (max-width: 1180px) {
+/* header: unless all eleven sections fit beside the logo, the tabs get their own row, so none is hidden */
+@media (max-width: 1520px) {
   .topbar {
     flex-wrap: wrap;
     row-gap: 6px;
@@ -2189,5 +2189,58 @@ a.bar-row:hover .bar-label {
   }
   .activity .nowrap {
     padding-left: 20px;
+  }
+}
+
+/* ---- long lists: rows out of sight are not laid out until they are scrolled to */
+.chapter-list li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+.list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+  flex: none;
+}
+.replace-hit {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
+}
+.more-rows {
+  display: flex;
+  margin: 12px auto 0;
+}
+.whole {
+  white-space: pre-line;
+}
+.show-places {
+  margin: 4px 0 0 16px;
+}
+.search-box input {
+  min-width: 0;
+}
+.replace-form .select {
+  min-width: 200px;
+}
+
+/* ---- phones: fields and filters use the full width */
+@media (max-width: 760px) {
+  .row.filters {
+    align-items: stretch;
+  }
+  .suggestion .row.wrap > input.grow {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 600px) {
+  .row.top {
+    align-items: stretch;
+  }
+  .row.top > fieldset {
+    width: 100%;
+  }
+  /* the number beside the Gujarati title, everything else on its own line */
+  .chapter-fields .field:nth-child(n + 3) {
+    grid-column: 1 / -1;
   }
 }

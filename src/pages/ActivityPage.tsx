@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { listActivity, type Activity } from '../api';
 import { useCached } from '../cache';
 import { keys, loadShelf } from '../loaders';
@@ -80,11 +80,16 @@ export function ActivityPage() {
     };
   }, [email, kind, bookId]);
 
+  const choice = `${email}|${kind}|${bookId}`;
+  const choiceRef = useRef(choice);
+  choiceRef.current = choice;
   const loadMore = async () => {
     if (!list?.length) return;
     setLoading(true);
     try {
       const l = (await listActivity({ before: list.at(-1)!.id, email: email || undefined, kind: kind || undefined, bookId: bookId || undefined })) ?? [];
+      // another person, kind or book was chosen meanwhile: these lines are not for it
+      if (choiceRef.current !== choice) return;
       setList([...list, ...l]);
       setMore(l.length === 300);
     } catch (e) {

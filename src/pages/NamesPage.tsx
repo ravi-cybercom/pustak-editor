@@ -41,7 +41,7 @@ export function NamesPage() {
       <div className="page-head">
         <div>
           <h1>Search names</h1>
-          <p className="muted small">Searching any of a person's names also finds the others. {groups.length} names.</p>
+          <p className="muted small">Searching any of a person's names also finds the others. {groups.length} {groups.length === 1 ? 'name' : 'names'}.</p>
         </div>
       </div>
       <form

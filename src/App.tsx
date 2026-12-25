@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
-import { cachedRole, canEdit, myRole, pendingSuggestionCount, rememberRole, type Role } from './api';
+import { cachedRole, canEdit, forgetRole, myRole, pendingSuggestionCount, rememberRole, type Role } from './api';
 import { hasUnsaved, useRoute } from './router';
 import { confirmDialog } from './ui';
 import { Login } from './pages/Login';
@@ -9,7 +9,8 @@ import { Books } from './pages/Books';
 import { DialogHost, ThemeSwitch, ToastHost } from './ui';
 import { useTheme } from './theme';
 import { clearCache } from './cache';
-import { preload } from './loaders';
+import { ahead, preload } from './loaders';
+import { PageGuard } from './PageGuard';
 
 // each section's code loads the first time it is opened (or pointed at), so the site starts faster
 const lazyPage = <K extends string>(load: () => Promise<Record<K, React.ComponentType<any>>>, name: K) => // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -45,6 +46,8 @@ export function App() {
   const route = useRoute();
   const [theme, setTheme] = useTheme();
   const [pending, setPending] = useState(0);
+  const [roleError, setRoleError] = useState(false);
+  const [roleAsk, setRoleAsk] = useState(0);
   // the header's real height, so bars that stick under it (the chapter toolbar) sit right below it
   const header = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -57,7 +60,11 @@ export function App() {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
+    const { data } = supabase.auth.onAuthStateChange((e, s) => {
+      // also when another tab signed out or the sign-in ended: nothing stays for the next person here
+      if (e === 'SIGNED_OUT') clearCache();
+      setSession(s);
+    });
     return () => data.subscription.unsubscribe();
   }, []);
   const email = session?.user.email;
@@ -66,13 +73,51 @@ export function App() {
     // the role last seen for this account shows the site at once; the cloud's answer follows
     const known = cachedRole(email);
     if (known !== undefined) setRole(known);
+    else clearCache(); // another account was here last
+    let alive = true;
+    setRoleError(false);
     myRole()
       .then((r) => {
+        if (!alive) return;
         setRole(r);
         rememberRole(email, r);
       })
-      .catch(() => setRole((old) => (old === undefined ? null : old)));
-  }, [email]);
+      // no connection is not "no access": a known role goes on working, and an unknown one can be asked again
+      .catch(() => alive && setRoleError(true));
+    return () => {
+      alive = false;
+    };
+  }, [email, roleAsk]);
+
+  // the open section is always in sight, also when the tabs don't all fit (phones)
+  useEffect(() => {
+    const nav = header.current?.querySelector<HTMLElement>('.tabs');
+    const on = nav?.querySelector<HTMLElement>('a.on');
+    if (nav && on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
+  }, [route[0], role]);
+
+  // a click elsewhere or Escape closes the account menu
+  const account = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (e: Event) => {
+      const el = account.current;
+      if (!el?.open) return;
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !el.contains(e.target as Node)) el.open = false;
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, []);
+
+  /** Signs out of this browser only: the app on the person's phone stays signed in. Works offline too. */
+  const signOut = () => {
+    clearCache();
+    forgetRole();
+    supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+  };
 
   useEffect(() => {
     if (role !== 'admin') return;
@@ -80,6 +125,18 @@ export function App() {
   }, [role, route[0]]);
 
   const themeSwitch = <ThemeSwitch value={theme} onChange={setTheme} />;
+  if (session && role === undefined && roleError)
+    return (
+      <div className="center">
+        <div className="card narrow">
+          <h1>No connection</h1>
+          <p className="muted">The cloud could not be reached. Check the internet connection, then try again.</p>
+          <button className="btn primary" onClick={() => setRoleAsk((n) => n + 1)}>
+            Try again
+          </button>
+        </div>
+      </div>
+    );
   if (session === undefined || (session && role === undefined)) return <div className="center muted">Loading…</div>;
   if (!session)
     return (
@@ -96,9 +153,14 @@ export function App() {
           <p className="muted">
             {email} is signed in, but an admin has not given this account access yet. Ask an admin to add you in the app under Admin, Users.
           </p>
-          <button className="btn secondary" onClick={() => supabase.auth.signOut()}>
-            Sign out
-          </button>
+          <div className="row gap">
+            <button className="btn primary" onClick={() => setRoleAsk((n) => n + 1)}>
+              Check again
+            </button>
+            <button className="btn secondary" onClick={signOut}>
+              Sign out
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -124,7 +186,7 @@ export function App() {
   else if (page === 'analytics') body = <AnalyticsPage role={role} />;
   else if (page === 'replace' && editor) body = <ReplacePage />;
   else if (page === 'activity' && admin) body = <ActivityPage />;
-  else body = <Books role={role} bin={page === 'bin'} />;
+  else body = <Books role={role} bin={page === 'bin' && admin} />;
 
   const tabs: [string, string, boolean][] = [
     ['', 'Books', true],
@@ -156,9 +218,7 @@ export function App() {
                 href={`#/${path}`}
                 className={here === path ? 'on' : ''}
                 aria-current={here === path ? 'page' : undefined}
-                onMouseEnter={() => warm(path)}
-                onFocus={() => warm(path)}
-                onTouchStart={() => warm(path)}
+                {...ahead(() => warm(path))}
               >
                 {label}
                 {path === 'suggestions' && pending ? <span className="count">{pending}</span> : null}
@@ -167,7 +227,7 @@ export function App() {
         </nav>
         <div className="topbar-right">
           {themeSwitch}
-          <details className="account">
+          <details className="account" ref={account}>
             <summary aria-label="Account">
               <span className="avatar">{(email ?? '?').slice(0, 1).toUpperCase()}</span>
             </summary>
@@ -178,9 +238,7 @@ export function App() {
                 className="btn secondary sm wide"
                 onClick={async () => {
                   if (hasUnsaved() && !(await confirmDialog('Sign out without saving?', { body: 'The changes on this page are not saved yet.', ok: 'Sign out', danger: true }))) return;
-                  clearCache();
-                  localStorage.removeItem('pustak-editor-role');
-                  supabase.auth.signOut();
+                  signOut();
                 }}
               >
                 Sign out
@@ -190,7 +248,9 @@ export function App() {
         </div>
       </header>
       <main className="page">
-        <Suspense fallback={<div className="muted">Loading…</div>}>{body}</Suspense>
+        <PageGuard key={route.join('/')}>
+          <Suspense fallback={<div className="muted">Loading…</div>}>{body}</Suspense>
+        </PageGuard>
       </main>
       <ToastHost />
       <DialogHost />

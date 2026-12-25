@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { canEdit, listBooks, newId, restoreBook, type Book, type Role } from '../api';
 import { invalidate, useCached } from '../cache';
-import { keys, loadShelf, preload, type Shelf } from '../loaders';
+import { ahead, keys, loadShelf, preload, type Shelf } from '../loaders';
 import { go } from '../router';
 import { Cover, errorText, toast } from '../ui';
 
@@ -23,7 +23,7 @@ export function Books({ role, bin }: { role: Role; bin: boolean }) {
     try {
       const r = await restoreBook(b.id);
       toast(r === 'restored' ? `${b.title} is back` : `${b.title} was not in the recycle bin`);
-      invalidate(keys.shelf);
+      invalidate(keys.shelf, keys.book(b.id), 'chapter:', 'analytics:');
       binList.refresh();
     } catch (e) {
       toast(errorText(e), 'error');
@@ -71,13 +71,13 @@ export function Books({ role, bin }: { role: Role; bin: boolean }) {
               </div>
             </div>
           ) : (
-            <a key={b.id} className="book-tile link" href={`#/book/${b.id}`} onMouseEnter={() => preload.book(b.id)} onFocus={() => preload.book(b.id)} onTouchStart={() => preload.book(b.id)}>
+            <a key={b.id} className="book-tile link" href={`#/book/${b.id}`} {...ahead(() => preload.book(b.id))}>
               <Cover title={b.title_gu || b.title} uri={b.cover_uri} color={b.cover_color} />
               <div className="tile-text">
                 <strong>{b.title_gu || b.title}</strong>
                 {b.title_gu && b.title !== b.title_gu ? <span className="muted small">{b.title}</span> : null}
                 <span className="muted small">
-                  {counts.get(b.id) ?? 0} chapters
+                  {counts.get(b.id) ?? 0} {counts.get(b.id) === 1 ? 'chapter' : 'chapters'}
                   {b.series ? ` · ${b.series}` : ''}
                 </span>
                 {!b.published ? <span className="badge">Hidden from readers</span> : null}

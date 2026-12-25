@@ -86,13 +86,14 @@ export function exportBook(book: Book, chapters: Chapter[], format: ExportFormat
       author: book.author,
       series: book.series,
       description: book.description,
-      chapters: chapters.map((c) => ({ title: c.title, titleGu: c.title_gu, section: c.section, label: c.label, body: c.body })),
+      chapters: chapters.map((c) => ({ title: c.title, titleGu: c.title_gu, section: c.section, label: c.label, body: c.body, ...(c.published === 0 ? { draft: true } : {}) })),
     };
     return { name: `${base}.json`, type: 'application/json', text: JSON.stringify(data, null, 2) + '\n' };
   }
   if (format === 'md') {
     const parts = [`title: ${book.title_gu || book.title}`, ''];
-    for (const c of chapters) parts.push(`# ${(c.title_gu || c.title).trim() || `Chapter ${c.number}`}`, '', c.body.trim(), '');
+    // a "# " heading inside a chapter becomes "## " (they look the same), or the import would start a new chapter there
+    for (const c of chapters) parts.push(`# ${(c.title_gu || c.title).trim() || `Chapter ${c.number}`}`, '', c.body.trim().replace(/^#(?=\s)/gm, '##'), '');
     return { name: `${base}.md`, type: 'text/markdown', text: parts.join('\n') };
   }
   // plain text: the words as a reader sees them, notes listed under each chapter

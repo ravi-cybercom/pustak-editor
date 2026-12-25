@@ -21,6 +21,11 @@ straight to the Pustak Supabase project, the same way the app does.
 - Dictionary, Tags, Search names (admins), Suggested edits (admins) and Import book (.txt, .md, .json),
   with the same rules as the app. `src/phonetic.ts` and `src/noteImages.ts` are copied from the app's
   `shared/` folder.
+- Book tools: check a book for problems, export it (.md, .txt, .json), find and replace, draft chapters, and
+  the activity log (admins). Drafts and the activity log need `supabase/v1.5-update.sql` from the app's
+  repository to be run once in Supabase; the rest of the site works without it.
+- `src/suggestedEdit.ts` follows `shared/suggestedEdit.ts` in the app; keep the rule the same.
+- Signing out here signs out this browser only, not the app on a phone.
 - There is no "Upload to cloud": every save here already goes to the cloud.
 - Light, Dark or follow the computer (top right), remembered in each browser.
 

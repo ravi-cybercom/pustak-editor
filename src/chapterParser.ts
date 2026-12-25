@@ -40,6 +40,9 @@ export const isNoteAnchor = (m: InlineMark) => m.kind === 'gloss' || (m.kind ===
 /** An old footnote marker: the id itself is in the text and is drawn as " [n]". */
 export const isFootnoteMarker = (m: InlineMark) => m.kind === 'footnote' && !m.anchored;
 
+/** How far to look for the bracket that closes a note. Notes can be whole passages, so it is generous. */
+const NOTE_MAX = 100_000;
+
 /**
  * A note on words at `i` (src[i] is "["): `[words][^id]` or `[words]{g:id}`. The words may hold
  * **bold**, *italic*, other notes (a word's footnote inside a verse's footnote) and run over the lines
@@ -47,7 +50,7 @@ export const isFootnoteMarker = (m: InlineMark) => m.kind === 'footnote' && !m.a
  */
 export function noteAt(src: string, i: number): { inner: string; kind: 'footnote' | 'gloss'; id: string; length: number } | null {
   let depth = 0;
-  const stop = Math.min(src.length, i + 4000);
+  const stop = Math.min(src.length, i + NOTE_MAX);
   for (let j = i; j < stop; j++) {
     const c = src[j];
     if (c === '[') depth++;
@@ -84,7 +87,7 @@ const FOOTNOTE_DEF = /^\[\^([^\]]+)\]:\s*(.*)$/;
 /** Where the "]" closing the bracket opened at `open` is (brackets inside pair up), or -1. */
 function closingBracket(src: string, open: number): number {
   let depth = 0;
-  const stop = Math.min(src.length, open + 4000);
+  const stop = Math.min(src.length, open + NOTE_MAX);
   for (let j = open; j < stop; j++) {
     if (src[j] === '[') depth++;
     else if (src[j] === ']' && --depth === 0) return j;

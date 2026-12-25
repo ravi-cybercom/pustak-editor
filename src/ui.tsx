@@ -29,6 +29,31 @@ export function ToastHost() {
   );
 }
 
+/** A whole number that can be cleared and typed again; leaving it empty puts the last number back. */
+export function NumberInput({ value, min, onChange }: { value: number; min?: number; onChange: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      min={min}
+      value={text ?? value}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = Math.trunc(Number(e.target.value));
+        if (e.target.value !== '' && Number.isFinite(n) && (min === undefined || n >= min)) onChange(n);
+      }}
+      onBlur={() => setText(null)}
+    />
+  );
+}
+
+/** The chosen file, with the box emptied, so the same file can be chosen again after it was changed. */
+export function takeFile(e: React.ChangeEvent<HTMLInputElement>): File | undefined {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  return file;
+}
+
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
     <label className="field">
@@ -60,7 +85,7 @@ export function Cover({ title, uri, color, size = 'md' }: { title: string; uri: 
   return (
     <div className={`cover ${size} ${usable ? '' : 'text'}`} style={{ background: color || '#7C2D12' }} aria-hidden>
       {usable ? (
-        <img src={uri!} alt="" loading="lazy" onError={() => setFailed(uri)} />
+        <img src={uri!} alt="" loading="lazy" decoding="async" onError={() => setFailed(uri)} />
       ) : (
         <>
           <span className="cover-rule" />

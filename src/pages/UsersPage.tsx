@@ -122,7 +122,14 @@ export function UsersPage({ me }: { me: string }) {
             onKeyDown={(e) => e.key === 'Escape' && !busy && setDraft(null)}
             onSubmit={(e) => {
               e.preventDefault();
-              act(() => saveUserRole(draft), draft.isNew ? `${draft.email.trim()} can now use the app as ${draft.role}` : 'Saved');
+              const email = draft.email.trim().toLowerCase();
+              // adding someone who is already here would quietly change their role, your own included
+              if (draft.isNew && withRole.has(email)) return toast(`${email} already has a role. Choose them in the list to change it.`, 'error');
+              act(async () => {
+                await saveUserRole(draft);
+                // your own role changed: open the site again with what it may show
+                if (email === me && draft.role !== 'admin') window.location.reload();
+              }, draft.isNew ? `${draft.email.trim()} can now use the app as ${draft.role}` : 'Saved');
             }}
           >
             <h2>{draft.isNew ? 'Add user' : 'Edit user'}</h2>

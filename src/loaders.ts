@@ -1,5 +1,4 @@
 import {
-  chapterCounts,
   getBook,
   getChapter,
   listAccounts,
@@ -8,13 +7,14 @@ import {
   listGlossary,
   listNameGroups,
   listPublishers,
+  listShelf,
   listSuggestions,
   listTagData,
   listUserRoles,
   loadAnalytics,
   type Suggestion,
 } from './api';
-import { prefetch } from './cache';
+import { freshOrFetch, prefetch } from './cache';
 
 /** Every page's data under one key, so pages, prefetching and saves agree on what is where. */
 export const keys = {
@@ -32,18 +32,16 @@ export const keys = {
   analytics: (admin: boolean) => `analytics:${admin ? 'admin' : 'editor'}`,
 };
 
-export type Shelf = { books: Awaited<ReturnType<typeof listBooks>>; counts: [string, number][] };
-export const loadShelf = async (): Promise<Shelf> => {
-  const books = await listBooks();
-  return { books, counts: [...(await chapterCounts(books.map((b) => b.id)))] };
-};
+export type Shelf = Awaited<ReturnType<typeof listShelf>>;
+export const loadShelf = listShelf;
 export const loadBookPage = async (id: string) => {
   const [book, chapters, publishers] = await Promise.all([getBook(id), listChapters(id), listPublishers()]);
   return { book, chapters, publishers };
 };
 export const loadChapterPage = async (bookId: string, id: string) => {
-  const [chapter, book, siblings] = await Promise.all([getChapter(id), getBook(bookId), listChapters(bookId)]);
-  return { chapter, book, siblings };
+  // coming from the book's page, its details and chapter list are already here: only the text is asked for
+  const [chapter, page] = await Promise.all([getChapter(id), freshOrFetch(keys.book(bookId), () => loadBookPage(bookId))]);
+  return { chapter, book: page.book, siblings: page.chapters };
 };
 export const loadTags = () => listTagData(false).then(({ categories, tags }) => ({ categories, tags }));
 export const loadTagUsage = () => listTagData(true).then((d) => ({ ...d, usage: [...d.usage] as [string, number][] }));
@@ -53,10 +51,24 @@ export const loaders = {
   roles: listUserRoles,
   accounts: listAccounts,
   suggestions: (f: Suggestion['status'] | 'all') => () => listSuggestions(f),
-  analytics: (admin: boolean) => () => loadAnalytics(admin),
+  analytics: (admin: boolean) => async () => loadAnalytics(admin, await freshOrFetch(keys.shelf, loadShelf)),
 };
 
-/** Pointing at a link loads its page ahead, so the click opens it with no wait. */
+let resting: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Loads a link's page when the pointer rests on it, so the click opens it with little or no wait.
+ * Passing over a list, tabbing through it or scrolling it with a finger loads nothing.
+ */
+export function ahead(load: () => void) {
+  const rest = () => {
+    clearTimeout(resting);
+    resting = setTimeout(load, 120);
+  };
+  const cancel = () => clearTimeout(resting);
+  return { onMouseEnter: rest, onMouseLeave: cancel, onFocus: rest, onBlur: cancel, onTouchStart: rest, onTouchMove: cancel };
+}
+
+/** What to load ahead for each kind of link (see `ahead`). */
 export const preload = {
   book: (id: string) => {
     import('./pages/BookPage').catch(() => {});
