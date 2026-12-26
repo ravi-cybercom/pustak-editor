@@ -27,7 +27,7 @@ const HELP = [
   ['## Heading', 'a heading'],
   ['**bold**  *italic*', 'bold and italic'],
   ['> verse line', 'a verse; one > per line'],
-  ['[words]^[note]', 'the words open the note'],
+  ['[words]^[note]', 'the words open the note; it can hold **bold**, *italic* and new lines'],
   ['word^[note]', 'a numbered note marker'],
   ['---', 'a divider'],
   ['![caption](link)', 'a picture'],

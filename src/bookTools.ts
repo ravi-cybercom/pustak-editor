@@ -1,3 +1,4 @@
+import { plainNote } from './noteInline';
 import type { Book, Chapter } from './api';
 import { expandInlineNotes, parseChapter } from './chapterParser';
 import { splitNote } from './noteImages';
@@ -122,7 +123,7 @@ export function exportBook(book: Book, chapters: Chapter[], format: ExportFormat
     const notes = Object.entries(footnotes);
     if (notes.length) {
       parts.push('Notes');
-      for (const [id, body] of notes) parts.push(`[${id}] ${body.replace(/!\[[^\]]*\]\([^)]+\)/g, '[Picture]').replace(/\s+/g, ' ').trim()}`);
+      for (const [id, body] of notes) parts.push(`[${id}] ${plainNote(body.replace(/!\[[^\]]*\]\([^)]+\)/g, '[Picture]')).replace(/\s+/g, ' ').trim()}`);
       parts.push('');
     }
     parts.push('');

@@ -754,6 +754,14 @@ button.icon:disabled {
   gap: 10px;
   margin-bottom: 0.5em;
 }
+.note-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* the note's own line breaks, as in the app */
+.note-words {
+  white-space: pre-line;
+}
 .note-id {
   flex: none;
   color: var(--brand-text);
@@ -1299,7 +1307,7 @@ code {
 .note-card.below {
   margin-top: 6px;
 }
-.note-card strong {
+.note-card .row strong {
   color: var(--brand-text);
 }
 
