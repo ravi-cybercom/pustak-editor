@@ -1,6 +1,8 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { isFootnoteMarker, isNoteAnchor, parseChapter, segmentText, type Block } from './chapterParser';
 import { withGlossaryMarks, type GlossaryIndex } from './glossaryMatch';
+import { splitNote } from './noteImages';
+import { noteRuns } from './noteInline';
 
 /** The chapter as the app shows it: headings, paragraphs, verses, pictures, and notes on words. */
 type Open = { title: string; text: string; x: number; y: number; below: boolean };
@@ -64,22 +66,26 @@ export const Preview = memo(function Preview({ body, glossary, index }: { body: 
   );
 });
 
+/** A note as the app shows it: its own line breaks, **bold** and *italic*, and its pictures. */
 function NoteText({ text }: { text: string }) {
-  // a note may end with picture lines
-  const lines = text.split('\n');
   return (
-    <span>
-      {lines.map((l, i) => {
-        const img = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(l.trim());
-        return img ? <img key={i} className="note-img" src={img[2]} alt={img[1]} /> : <span key={i}>{inline(l)}</span>;
-      })}
-    </span>
+    <div className="note-text">
+      {splitNote(text).map((p, i) =>
+        p.kind === 'image' ? (
+          <img key={i} className="note-img" src={p.uri} alt={p.caption} />
+        ) : (
+          <div key={i} className="note-words">
+            {noteRuns(p.text).map((r, j) => {
+              let el: ReactNode = r.text;
+              if (r.bold) el = <strong>{el}</strong>;
+              if (r.italic) el = <em>{el}</em>;
+              return <Fragment key={j}>{el}</Fragment>;
+            })}
+          </div>
+        ),
+      )}
+    </div>
   );
-}
-
-/** Notes may hold **bold** and *italic*: shown plainly here. */
-function inline(s: string): ReactNode {
-  return s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\*(.+?)\*/g, '$1');
 }
 
 function BlockView({ block, notes, glossary, openNote }: { block: Block; notes: Record<string, string>; glossary?: Map<string, { term: string; body: string }>; openNote: OpenNote }) {

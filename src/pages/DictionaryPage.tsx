@@ -3,6 +3,7 @@ import { invalidate, useCached } from '../cache';
 import { keys, loaders } from '../loaders';
 import { canEdit, deleteGlossaryEntry, entryAliases, entryMode, GLOSSARY_TYPES, saveGlossaryEntry, type GlossaryEntry, type GlossaryType, type Role } from '../api';
 import { noteText } from '../noteImages';
+import { plainNote } from '../noteInline';
 import { normalizeForSearch } from '../phonetic';
 import { confirmDialog, errorText, Field, FieldBox, Select, toast } from '../ui';
 
@@ -105,7 +106,7 @@ export function DictionaryPage({ role }: { role: Role }) {
             <span className="grow">
               <span className="gu strong">{e.term}</span>
               {e.term_latin ? <span className="muted small"> · {e.term_latin}</span> : null}
-              <span className="muted small clamp gu">{noteText(e.body)}</span>
+              <span className="muted small clamp gu">{plainNote(noteText(e.body))}</span>
             </span>
             {entryMode(e) === 'all' ? <span className="badge" title="Any word that begins with it">all forms</span> : null}
             <span className="badge">{typeLabel(e.type)}</span>
